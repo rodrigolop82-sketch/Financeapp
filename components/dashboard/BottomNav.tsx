@@ -15,9 +15,10 @@ const TABS: { key: TabKey; href: string; label: string; icon: typeof Home }[] = 
 /**
  * Abre la hoja global de agregar (components/add/AddSheet). Con { text }
  * interpreta ese texto; con { type: 'income' } abre lista para un ingreso;
- * con { date } (YYYY-MM-DD) propone esa fecha (p. ej. al cerrar un mes pasado).
+ * con { date } (YYYY-MM-DD) propone esa fecha (p. ej. al cerrar un mes pasado);
+ * con { eventoId } abre con ese evento ya elegido.
  */
-export function openAddSheet(detail?: { text?: string; type?: 'income'; date?: string }) {
+export function openAddSheet(detail?: { text?: string; type?: 'income'; date?: string; eventoId?: string }) {
   window.dispatchEvent(new CustomEvent('zafi:open-add', { detail }))
 }
 

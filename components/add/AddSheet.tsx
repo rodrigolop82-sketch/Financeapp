@@ -9,7 +9,11 @@ import { deriveTransactionType } from '@/lib/transactions/transaction-type'
 import { categoryQuestion, getEmoji, paymentLabel, PAYMENT_OPTIONS, type PaymentMethod } from '@/lib/categories-ui'
 import { cleanAmountInput, dayLabel, topCategories } from '@/lib/movimientos'
 import { sharedNotice } from '@/lib/android'
-import { etiquetaConcepto, loadOpcionesEventos, type OpcionConcepto } from '@/lib/eventos-data'
+import { loadEventosParaAsignar, type Evento } from '@/lib/eventos-data'
+import { resolverAsignacion, textoErrorAsignar, type Asignacion } from '@/lib/eventos/asociar'
+import { plantillaDe } from '@/lib/eventos'
+import { isPremium } from '@/lib/plans'
+import { AsignarEvento } from '@/components/eventos/AsignarEvento'
 import { VoiceOverlay } from '@/components/voice/VoiceOverlay'
 import { StatementImportFlow } from '@/components/statement-import/StatementImportFlow'
 import { BottomSheet } from '@/components/transactions/BottomSheet'
@@ -24,7 +28,7 @@ import { DELETE_UNDO_MS } from '@/lib/transactions/undo-delete'
 import { SubItemPicker, type SubItemOption } from '@/components/movimientos/SubItemPicker'
 import { suggestSubItem } from '@/lib/plan-del-mes'
 import { isReservedLeaf } from '@/lib/month-start-data'
-import { useViewOnly } from '@/lib/hooks/useEffectivePlan'
+import { useEffectivePlan } from '@/lib/hooks/useEffectivePlan'
 import { openViewOnlySheet } from '@/components/premium/ViewOnlySheet'
 import { useHouseholdPeople } from '@/lib/hooks/useHouseholdPeople'
 import { WhoPaidFields, type Scope } from '@/components/hogar/WhoPaidFields'
@@ -58,8 +62,8 @@ interface Draft {
   /** Quién pagó (null = quien registra). */
   paidBy: string | null
   scope: Scope
-  /** Concepto de un evento (Plan › Eventos) al que se asigna el gasto. */
-  eventoConceptoId: string | null
+  /** "Asignar a un evento" (Plan › Eventos). null = apagado. */
+  evento: Asignacion | null
 }
 
 interface AddContext {
@@ -70,8 +74,8 @@ interface AddContext {
   usage: Record<string, number>
   /** Partes del Plan del mes. */
   subItems: SubItemOption[]
-  /** Conceptos de los eventos activos (vacío si no hay). */
-  eventos: OpcionConcepto[]
+  /** Eventos donde se puede asignar (vacío si no hay). */
+  eventos: Evento[]
 }
 
 type SubView = 'category' | 'date' | 'payment' | 'evento'
@@ -108,7 +112,7 @@ type Target = 'manual' | number
 const STICKY_FOOTER = 'sticky bottom-[calc(-30px-env(safe-area-inset-bottom))] z-10 -mx-5 px-5 pt-2.5 pb-[calc(30px+env(safe-area-inset-bottom))] -mb-[calc(30px+env(safe-area-inset-bottom))] bg-[var(--zafi-card)] shadow-[0_-8px_16px_-12px_rgba(13,31,54,0.25)]'
 
 function blankDraft(): Draft {
-  return { type: 'expense', amount: '', name: '', categoryId: null, subItemId: null, date: localToday(), pay: 'efectivo', originalAmount: null, originalCurrency: null, paidBy: null, scope: 'shared', eventoConceptoId: null }
+  return { type: 'expense', amount: '', name: '', categoryId: null, subItemId: null, date: localToday(), pay: 'efectivo', originalAmount: null, originalCurrency: null, paidBy: null, scope: 'shared', evento: null }
 }
 
 function draftFromExtracted(t: ExtractedTransaction): Draft {
@@ -124,7 +128,7 @@ function draftFromExtracted(t: ExtractedTransaction): Draft {
     originalCurrency: t.original_currency ?? null,
     paidBy: null,
     scope: 'shared',
-    eventoConceptoId: null,
+    evento: null,
   }
 }
 
@@ -148,7 +152,8 @@ function notifyTransactionsChanged(detail?: TxChangedDetail) {
  * con `?shared_text=` (Web Share Target), en cualquier ruta.
  */
 export function AddSheet() {
-  const viewOnly = useViewOnly()
+  const plan = useEffectivePlan()
+  const viewOnly = plan?.access === 'view'
   const viewOnlyRef = useRef(viewOnly)
   viewOnlyRef.current = viewOnly
   const household = useHouseholdPeople()
@@ -168,6 +173,7 @@ export function AddSheet() {
   const [saved, setSaved] = useState<SavedUndo | null>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const finishRef = useRef<(() => void) | null>(null)
+  const desdeEvento = useRef(false)
 
   const [voiceOpen, setVoiceOpen] = useState(false)
   const [importActive, setImportActive] = useState(false)
@@ -198,7 +204,7 @@ export function AddSheet() {
             .select('id, category_id, name')
             .eq('household_id', household.id)
             .order('created_at', { ascending: true }),
-          loadOpcionesEventos(supabase, household.id),
+          loadEventosParaAsignar(supabase, household.id),
         ])
         const usage: Record<string, number> = {}
         for (const r of (recent ?? []) as { category_id: string | null }[]) {
@@ -210,7 +216,7 @@ export function AddSheet() {
           categories: ((cats ?? []) as BudgetCategory[]).filter((c) => !c.archived_at),
           usage,
           subItems: (subs ?? []) as SubItemOption[],
-          eventos,
+          eventos: eventos.asignables,
         }
         setCtx(loaded)
         return loaded
@@ -248,6 +254,9 @@ export function AddSheet() {
   }, [ensureContext])
 
   const closeSheet = useCallback(() => {
+    // El evento propuesto desde su pantalla no se queda para el próximo gasto.
+    if (desdeEvento.current) setManual((d) => ({ ...d, evento: null }))
+    desdeEvento.current = false
     setOpen(false)
     setSubView(null)
   }, [])
@@ -302,12 +311,18 @@ export function AddSheet() {
     function onOpen(e: Event) {
       // Solo ver: no registra; se le ofrece avisarle al dueño.
       if (viewOnlyRef.current) { openViewOnlySheet(); return }
-      const detail = (e as CustomEvent<{ text?: string; type?: 'income'; date?: string } | undefined>).detail
+      const detail = (e as CustomEvent<{ text?: string; type?: 'income'; date?: string; eventoId?: string } | undefined>).detail
       const text = detail?.text?.trim()
       openSheet()
       if (detail?.type === 'income') {
         setParsed(null)
         setManual((d) => (d.type === 'income' ? d : { ...d, type: 'income', categoryId: null, subItemId: null }))
+      }
+      const eventoId = detail?.eventoId
+      if (eventoId) {
+        desdeEvento.current = true
+        setParsed(null)
+        setManual((d) => ({ ...d, ...(d.type === 'income' ? { type: 'expense', categoryId: null, subItemId: null } : {}), evento: { eventoId, rubroId: null } }))
       }
       const date = detail?.date
       if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) setManual((d) => ({ ...d, date }))
@@ -357,6 +372,14 @@ export function AddSheet() {
 
   // ── Guardar ─────────────────────────────────────
 
+  // Eventos es de Premium.
+  const eventos = plan && isPremium(plan.plan) ? ctx?.eventos ?? [] : []
+  const gastoDe = (d: Draft) => ({ descripcion: d.name || null, fecha: d.date, categoria: ctx?.categories.find((c) => c.id === d.categoryId)?.name ?? null })
+  /** Evento y rubro del borrador (los elegidos o los sugeridos), o null. */
+  function asignacionDe(d: Draft) {
+    return d.type === 'expense' ? resolverAsignacion(d.evento, gastoDe(d), eventos) : null
+  }
+
   /** Si la categoría tiene partes, hay que elegir una. */
   function needsPart(d: Draft): boolean {
     return d.type === 'expense' && !!d.categoryId && !d.subItemId
@@ -367,6 +390,7 @@ export function AddSheet() {
     if (!(Number(d.amount) > 0)) return 'Falta el monto.'
     if (!d.categoryId) return d.type === 'income' ? 'Elige de dónde vino.' : 'Elige en qué fue.'
     if (needsPart(d)) return 'Elige de qué parte.'
+    if (asignacionDe(d)?.rubroId === null) return 'Elige el rubro del evento.'
     return null
   }
 
@@ -380,6 +404,7 @@ export function AddSheet() {
     const startedAt = Date.now()
     const formHeight = contentRef.current?.offsetHeight ?? 0
     const rows = drafts.map((d) => {
+      const rubroId = asignacionDe(d)?.rubroId
       const cat = context.categories.find((c) => c.id === d.categoryId)
       return {
         household_id: context.householdId,
@@ -399,13 +424,13 @@ export function AddSheet() {
         ...(household.shared && d.type === 'expense' ? { paid_by: d.paidBy ?? context.userId, scope: d.scope } : {}),
         // Solo se manda con parte: así funciona aunque falte la migración del Plan del mes.
         ...(d.subItemId ? { budget_sub_item_id: d.subItemId } : {}),
-        ...(d.eventoConceptoId && d.type === 'expense' ? { evento_concepto_id: d.eventoConceptoId } : {}),
+        ...(rubroId ? { evento_concepto_id: rubroId } : {}),
       }
     })
     const { data, error } = await createClient().from('transactions').insert(rows).select('id, date')
     if (error) {
       setSaving(false)
-      toast(`No se pudo guardar: ${error.message}`)
+      toast(/^evento/.test(error.message) ? textoErrorAsignar(error.message) : `No se pudo guardar: ${error.message}`)
       return
     }
     const first = rows[0]
@@ -438,6 +463,8 @@ export function AddSheet() {
       done = true
       finishRef.current = null
       closeSheet()
+      // La próxima vez se vuelven a cargar el uso de categorías y lo gastado en eventos.
+      loadRef.current = null
       // La hoja termina de bajar antes de volver al formulario.
       setTimeout(() => { setSuccess(null); resetAll() }, 320)
       notifyTransactionsChanged({ id: data?.[0]?.id, date: data?.[0]?.date ?? first.date })
@@ -521,10 +548,10 @@ export function AddSheet() {
   const softChip = `h-[38px] px-3.5 rounded-full text-[13.5px] font-semibold ${TILE_BG} text-navy dark:text-ink-100`
 
   const sub = subView ? draftFor(subView.target) : undefined
-  /** "🎉 Evento" o "🎂 Pastel" (el concepto elegido). */
-  const eventoChip = (id: string | null) => {
-    const o = id ? ctx?.eventos.find((x) => x.conceptoId === id) : null
-    return o ? `${o.emoji} ${o.concepto}` : '🎉 Evento'
+  /** "🎉 Evento" o "🎂 Pastel" (el rubro). */
+  const eventoChip = (d: Draft) => {
+    const a = asignacionDe(d)
+    return a ? `${plantillaDe(a.evento.tipo).emoji} ${a.evento.rubros.find((r) => r.id === a.rubroId)?.nombre ?? 'Elige el rubro'}` : '🎉 Evento'
   }
 
   function closeSubOrSheet() {
@@ -581,12 +608,18 @@ export function AddSheet() {
         )}
 
         {!success && subView?.view === 'evento' && sub && (
-          <OptionSheet<string>
-            title="¿Es para un evento?"
-            options={[{ value: '', label: 'No es de un evento' }, ...(ctx?.eventos ?? []).map((o) => ({ value: o.conceptoId, label: etiquetaConcepto(o) }))]}
-            selected={sub.eventoConceptoId ?? ''}
-            onSelect={(id) => { patchDraft(subView.target, { eventoConceptoId: id || null }); setSubView(null) }}
-          />
+          <div className="flex flex-col gap-4 overflow-y-auto px-5 pb-[calc(30px+env(safe-area-inset-bottom))] pt-1.5 [&>*]:shrink-0">
+            <h2 tabIndex={-1} className={SHEET_TITLE}>¿Es para un evento?</h2>
+            <AsignarEvento
+              eventos={eventos}
+              value={sub.evento}
+              onChange={(evento) => patchDraft(subView.target, { evento })}
+              gasto={gastoDe(sub)}
+              monto={Number(sub.amount) || 0}
+              fmt={(n) => formatMoney(n)}
+            />
+            <button type="button" onClick={() => setSubView(null)} className={PRIMARY_BUTTON}>Listo</button>
+          </div>
         )}
 
         {/* Estado "entendí esto" */}
@@ -633,9 +666,9 @@ export function AddSheet() {
                     <button type="button" onClick={() => setSubView({ view: 'payment', target: i })} className={softChip}>
                       {paymentLabel(d.pay)} ▾
                     </button>
-                    {!isIncome && (ctx?.eventos.length ?? 0) > 0 && (
-                      <button type="button" onClick={() => setSubView({ view: 'evento', target: i })} className={softChip}>
-                        {eventoChip(d.eventoConceptoId)} ▾
+                    {!isIncome && eventos.length > 0 && (
+                      <button type="button" onClick={() => { if (!d.evento) patchDraft(i, { evento: { eventoId: null, rubroId: null } }); setSubView({ view: 'evento', target: i }) }} className={softChip}>
+                        {eventoChip(d)} ▾
                       </button>
                     )}
                   </div>
@@ -829,10 +862,15 @@ export function AddSheet() {
                 {paymentLabel(manual.pay)} ▾
               </button>
             </div>
-            {manual.type === 'expense' && (ctx?.eventos.length ?? 0) > 0 && (
-              <button type="button" onClick={() => setSubView({ view: 'evento', target: 'manual' })} className={`${chip} self-start`}>
-                {eventoChip(manual.eventoConceptoId)} ▾
-              </button>
+            {manual.type === 'expense' && eventos.length > 0 && (
+              <AsignarEvento
+                eventos={eventos}
+                value={manual.evento}
+                onChange={(evento) => setManual((d) => ({ ...d, evento }))}
+                gasto={gastoDe(manual)}
+                monto={Number(manual.amount) || 0}
+                fmt={(n) => formatMoney(n)}
+              />
             )}
 
             {household.shared && manual.type === 'expense' && (
