@@ -4,6 +4,7 @@ import { Suspense, useMemo } from 'react';
 import Link from 'next/link';
 import { useFormatMoney } from '@/lib/hooks/useFormatMoney';
 import { getEmoji } from '@/lib/categories-ui';
+import { totalesDeVista } from '@/lib/eventos/vista';
 import { analyzeMonth, categoryStatus, monthTitle } from '@/lib/como-te-fue';
 import { AppShell } from '@/components/layout/AppShell';
 import { PageSkeleton } from '@/components/motion/PageSkeleton';
@@ -31,6 +32,8 @@ function PorCategoria() {
   const rows = Object.values(a.spend)
     .filter((s) => s.spent > 0)
     .sort((x, y) => y.spent - x.spent);
+  // Los gastos de eventos van en su propia fila: no se comparan con la categoría.
+  const eventos = Math.round((total - totalesDeVista(data.txs, [month], data.categories, () => 0, { vista: 'normal' }, data.intereses)[0].spent) * 100) / 100;
   const max = Math.max(1, ...rows.map((r) => r.spent));
   const title = monthTitle(month, current);
 
@@ -43,7 +46,19 @@ function PorCategoria() {
           <span className={`text-sm ${TEXT_MUTED}`}>{title} · {fmt(total)} gastados</span>
         </div>
 
-        {rows.length === 0 ? (
+        {eventos > 0 && (
+          <Link href="/plan?s=eventos" className={`mt-3.5 flex min-h-[60px] items-center gap-2.5 px-4 py-3 transition-transform duration-150 active:scale-[0.98] ${CARD}`}>
+            <span aria-hidden className="text-lg">🎉</span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className={`text-[14.5px] font-semibold ${TEXT_STRONG}`}>Eventos</span>
+              <span className={`text-[12.5px] ${TEXT_MUTED}`}>{Math.round((eventos / total) * 100)}% de tus gastos · Se miden contra sus rubros</span>
+            </span>
+            <span className={`font-outfit text-[15.5px] font-bold ${TEXT_STRONG}`}>{fmt(eventos)}</span>
+            <span aria-hidden className={`font-bold ${TEXT_FAINT}`}>›</span>
+          </Link>
+        )}
+
+        {rows.length === 0 && eventos > 0 ? null : rows.length === 0 ? (
           <div className={`mt-3.5 p-5 text-sm ${CARD} ${TEXT_MUTED}`}>No hay gastos registrados en este mes.</div>
         ) : (
           <ul className={`mt-3.5 px-4 py-0.5 zafi-stagger ${CARD}`}>

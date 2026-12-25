@@ -17,7 +17,7 @@ import { CategorySheet } from './CategorySheet';
 import { DateSheet, OptionSheet } from './OptionSheet';
 import { StatusToast, type StatusMessage } from './StatusToast';
 import type { SubItemOption } from './SubItemPicker';
-import { etiquetaRubro, loadEventosParaAsignar, type EventosParaAsignar } from '@/lib/eventos-data';
+import { etiquetaEvento, etiquetaRubro, loadEventosParaAsignar, type EventosParaAsignar } from '@/lib/eventos-data';
 import { textoErrorAsignar } from '@/lib/eventos/asociar';
 import { EventoDeGasto } from '@/components/eventos/AsignarEvento';
 import { useEffectivePlan } from '@/lib/hooks/useEffectivePlan';
@@ -124,6 +124,7 @@ export function useTxSheets({ rows, setRows, categories, fmt, today, onChanged, 
     flash(id);
     // Lo gastado y los comercios del evento cambiaron.
     setEventos(await loadEventosParaAsignar(supabase));
+    onChanged();
   }
 
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -325,5 +326,9 @@ export function useTxSheets({ rows, setRows, categories, fmt, today, onChanged, 
     getPendingDeleteId: deletion.getPendingId,
     deleteError: deletion.error,
     showMessage: setMessage,
+    /** Eventos del hogar (también los terminados). */
+    eventos: eventos.todos,
+    /** "🏖️ Viaje familiar" si el gasto es de un evento. */
+    eventoDe: (tx: SearchTransaction) => etiquetaEvento(eventos.todos, tx.evento_concepto_id),
   };
 }

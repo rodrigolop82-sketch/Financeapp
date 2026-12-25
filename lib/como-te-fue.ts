@@ -9,6 +9,7 @@
 // - "Ingresos recibidos" = movimientos type='income' del mes.
 // - "Ahorro" = ingresos − gastaste. Sin ingresos registrados no hay ahorro.
 
+import { sinEventos } from './eventos/gasto';
 import {
   categoryPlan, planSummary, subMonthly, type PlanCategory, type PlanIncome, type PlanSubItem,
 } from './plan-del-mes';
@@ -35,6 +36,8 @@ export interface CtfTx {
   description?: string | null;
   /** Columna heredada: identifica pagos a deudas sin categoría. */
   transaction_type?: string | null;
+  /** Rubro del evento al que pertenece el gasto. */
+  evento_concepto_id?: string | null;
 }
 
 const SHORT = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -520,9 +523,11 @@ export interface MonthAnalysis {
   month: string;
   /** Hasta 6 meses terminando en `month`. */
   series: MonthTotals[];
+  /** Totales del mes con todo, también lo de eventos. */
   current: MonthTotals;
   savedPct: number | null;
   capKeyOf: Record<string, CapKey | null>;
+  /** Gasto por categoría sin lo de eventos: es lo que se compara con el plan y los topes. */
   spend: Record<string, CategorySpend>;
   /** Plan del mes por categoría (el guardado al cerrar o el vigente). */
   planOf: Record<string, number>;
@@ -548,7 +553,9 @@ export function analyzeMonth(
   const capKeyOf = categoryCapKeys(categories);
   const series = monthTotals(txs, chartMonths(month, earliest), categories, fixed.share, intereses);
   const current = series[series.length - 1];
-  const spend = spendByCategory(txs, month, categories, fixed.share);
+  // Los gastos de eventos se miden contra su rubro, no contra la categoría.
+  const normales = sinEventos(txs);
+  const spend = spendByCategory(normales, month, categories, fixed.share);
   const groups = capGroups(spend, capKeyOf, subs, fixed.category, categories);
   const recs = buildRecommendations(groups, current.income, caps, fmt);
 
@@ -565,7 +572,7 @@ export function analyzeMonth(
   // Historia por categoría: mes anterior y promedio de los 3 anteriores con datos.
   const prevMonths = [1, 2, 3].map((i) => addMonths(month, -i));
   const hasData = (m: string) => series.find((t) => t.month === m)?.hasData ?? false;
-  const prevSpend = prevMonths.map((m) => (hasData(m) ? spendByCategory(txs, m, categories, fixed.share) : null));
+  const prevSpend = prevMonths.map((m) => (hasData(m) ? spendByCategory(normales, m, categories, fixed.share) : null));
   const ids = new Set([...Object.keys(spend), ...prevSpend.flatMap((p) => (p ? Object.keys(p) : []))]);
   const history: CategoryHistory[] = Array.from(ids).map((id) => {
     const c = categories.find((x) => x.id === id)!;

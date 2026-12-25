@@ -13,6 +13,7 @@
 //   para no repetir el mismo (el mismo pago, el mismo tope en el mes…).
 
 import { analyzeMonth, longMonth, monthSaved, type CtfCategory, type CtfTx } from './como-te-fue';
+import { sinEventos } from './eventos/gasto';
 import { planLeaves, planSummary, spentByPart, type PlanIncome, type PlanSubItem } from './plan-del-mes';
 import { ejecucion } from './eventos/rubros';
 import { CAP_META, type CapKey } from './recomendaciones';
@@ -257,7 +258,7 @@ export function dueCandidates(d: AvisoData, fmt: Fmt): Aviso[] {
   const spentByCategory: Record<string, number> = {};
   const rawBySub: Record<string, number> = {};
   if (sameMonth) {
-    for (const t of d.txs) {
+    for (const t of sinEventos(d.txs)) {
       if (t.type !== 'expense' || !t.date.startsWith(month)) continue;
       const amt = Number(t.amount) || 0;
       if (t.budget_sub_item_id) rawBySub[t.budget_sub_item_id] = (rawBySub[t.budget_sub_item_id] ?? 0) + amt;

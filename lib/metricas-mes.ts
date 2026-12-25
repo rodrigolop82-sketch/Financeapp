@@ -27,6 +27,8 @@ export interface MetricasTx {
   /** Columna heredada: 'ahorro' en un gasto sin categoría = pago a deuda desde Pagos. */
   transaction_type?: string | null
   date: string
+  /** Rubro del evento al que pertenece el gasto (lib/eventos). */
+  evento_concepto_id?: string | null
 }
 
 export interface MetricasCategoria {

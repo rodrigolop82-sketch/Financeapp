@@ -8,7 +8,7 @@ import { interesDelPago, type InteresesDeuda, type MetricasCategoria, type Metri
 type Client = SupabaseClient<any>
 
 /** Columnas de transactions que usa resumirMovimientos. */
-export const METRICAS_TX_COLUMNS = 'id, amount, type, category_id, transaction_type, date'
+export const METRICAS_TX_COLUMNS = 'id, amount, type, category_id, transaction_type, date, evento_concepto_id'
 
 const PAGE = 1000
 

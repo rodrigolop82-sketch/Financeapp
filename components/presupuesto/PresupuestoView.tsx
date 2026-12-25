@@ -11,6 +11,7 @@ import { monthRange } from '@/lib/movimientos';
 import { getEmoji } from '@/lib/categories-ui';
 import { useFormatMoney } from '@/lib/hooks/useFormatMoney';
 import { DELETE_UNDO_MS } from '@/lib/transactions/undo-delete';
+import { sinEventos } from '@/lib/eventos/gasto';
 import {
   allocateReceived, categoryPlan, expenseStatus, goalStatus, incomeAmountFromMonthly, incomeMonthly, incomeStatus,
   inferIncomeCategory, monthName, planSummary, previousMonth, spentByPart, subAmountFromMonthly, subMonthly,
@@ -44,6 +45,7 @@ interface MonthTx {
   amount: number | string;
   type: 'expense' | 'income';
   date: string;
+  evento_concepto_id?: string | null;
 }
 
 /** Lo que se está editando en la hoja. `id: null` es uno nuevo. */
@@ -129,7 +131,7 @@ export function PresupuestoView() {
       supabase.from('income_entries').select('*').eq('household_id', hid).order('created_at', { ascending: true }),
       supabase
         .from('transactions')
-        .select('id, description, category_id, budget_sub_item_id, amount, type, date')
+        .select('id, description, category_id, budget_sub_item_id, amount, type, date, evento_concepto_id')
         .eq('household_id', hid)
         .gte('date', from)
         .lte('date', to),
@@ -169,7 +171,9 @@ export function PresupuestoView() {
   const prevName = monthName(prevMonth);
 
   const derived = useMemo(() => {
-    const inMonth = (m: string) => txs.filter((t) => t.date.startsWith(m));
+    // Lo de eventos se mide contra su rubro, no contra estas categorías.
+    const normales = sinEventos(txs);
+    const inMonth = (m: string) => normales.filter((t) => t.date.startsWith(m));
     const cur = inMonth(month);
     const prev = inMonth(prevMonth);
     const incomeCat = (e: IncomeEntry) =>

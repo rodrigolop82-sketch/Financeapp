@@ -7,6 +7,7 @@ import { useFormatMoney } from '@/lib/hooks/useFormatMoney';
 import { localToday } from '@/lib/dates';
 import { cleanTransactionName } from '@/lib/format';
 import { getEmoji } from '@/lib/categories-ui';
+import { esDeEvento, sinEventos } from '@/lib/eventos/gasto';
 import { monthRange } from '@/lib/movimientos';
 import {
   analyzeMonth, longMonth, merchantGroups, timesText, vsPlanText,
@@ -101,7 +102,10 @@ function CategoriaDetalle() {
   const subName = new Map(data.subs.filter((s) => s.category_id === cat.id).map((s) => [s.id, s.name]));
   const partOf = (t: SearchTransaction) => (t.budget_sub_item_id && subName.has(t.budget_sub_item_id) ? t.budget_sub_item_id : OTHERS);
   const loaded = rowsFor !== null;
-  const spent = rows.reduce((s, t) => s + Number(t.amount), 0);
+  // Lo de eventos se mide contra su rubro: aquí solo cuenta el día a día.
+  const normales = sinEventos(rows);
+  const deEventos = rows.filter(esDeEvento).reduce((s, t) => s + Number(t.amount), 0);
+  const spent = normales.reduce((s, t) => s + Number(t.amount), 0);
   const total = a.current.spent;
   const income = a.current.income;
   const key = a.capKeyOf[cat.id];
@@ -115,11 +119,11 @@ function CategoriaDetalle() {
 
   // Subcategorías: las partes del Plan del mes con gasto (y "Otros" sin parte).
   const bySub = new Map<string, number>();
-  for (const t of rows) bySub.set(partOf(t), (bySub.get(partOf(t)) ?? 0) + Number(t.amount));
+  for (const t of normales) bySub.set(partOf(t), (bySub.get(partOf(t)) ?? 0) + Number(t.amount));
   const chips = Array.from(bySub.entries())
     .sort((x, y) => y[1] - x[1])
     .map(([id, amount]) => ({ id, name: id === OTHERS ? 'Otros' : subName.get(id)!, amount }));
-  const shown = subFilter ? rows.filter((t) => partOf(t) === subFilter) : rows;
+  const shown = subFilter ? normales.filter((t) => partOf(t) === subFilter) : normales;
   const merchants = merchantGroups(shown, cleanTransactionName);
   const maxM = Math.max(1, ...merchants.map((m) => m.total));
 
@@ -180,11 +184,17 @@ function CategoriaDetalle() {
             </div>
           </section>
 
+          {deEventos > 0 && (
+            <p className={`mt-3 px-1 text-[13.5px] leading-[1.4] ${TEXT_MUTED}`}>
+              Aparte, {fmt(deEventos)} de esta categoría fueron de eventos y no cuentan contra este plan.
+            </p>
+          )}
+
           {/* Tip de Zafi: solo en el mes en curso y con la categoría en Sobregiro */}
           {month === today.slice(0, 7) && <CategoryTip categoryId={categoryId} fmt={fmt} />}
 
           {/* ¿En qué exactamente? */}
-          {loaded && rows.length > 0 && (
+          {loaded && normales.length > 0 && (
             <section aria-label="¿En qué exactamente?" className="mt-[18px] flex flex-col gap-2">
               <h2 className={`px-1 text-[15px] font-bold ${TEXT_STRONG}`}>¿En qué exactamente?</h2>
               {chips.length > 1 && (

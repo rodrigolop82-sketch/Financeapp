@@ -6,6 +6,7 @@
 
 import { monthTotals, type CtfCategory, type CtfTx, type MonthTotals } from '@/lib/como-te-fue'
 import type { InteresesDeuda } from '@/lib/metricas-mes'
+import { esDeEvento, type TxConEvento } from './gasto'
 
 export type Vista = 'todo' | 'normal' | 'eventos'
 
@@ -15,17 +16,10 @@ export const VISTAS: { id: Vista; label: string }[] = [
   { id: 'eventos', label: 'Eventos' },
 ]
 
-export interface TxConEvento {
-  type?: string | null
-  evento_concepto_id?: string | null
-}
+export { esDeEvento, type TxConEvento }
 
 /** Rubro → su evento. */
 export type EventoDeRubro = ReadonlyMap<string, string>
-
-export function esDeEvento(tx: TxConEvento): boolean {
-  return tx.type !== 'income' && !!tx.evento_concepto_id
-}
 
 /** Los gastos de la vista (los ingresos no son de ninguna). `eventoId` solo aplica en Eventos. */
 export function gastosDeVista<T extends TxConEvento>(txs: T[], vista: Vista, eventoDe?: EventoDeRubro, eventoId?: string | null): T[] {
