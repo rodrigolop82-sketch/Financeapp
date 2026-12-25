@@ -26,6 +26,29 @@ export interface UserAvisoContext {
   log: LogEntry[];
 }
 
+/** Rubros con gastos de los eventos abiertos que piden aviso. Vacío sin Premium o si algo falla. */
+async function rubrosParaAviso(admin: SupabaseClient, hh: string): Promise<AvisoData['rubrosEvento']> {
+  const { data: evs, error } = await admin.from('eventos').select('id, nombre, evento_conceptos(id, nombre, presupuesto)')
+    .eq('household_id', hh).is('archived_at', null).eq('borrador', false).eq('avisar_80', true);
+  type Row = { id: string; nombre: string; evento_conceptos: { id: string; nombre: string; presupuesto: number | string }[] | null };
+  const rubros = ((evs ?? []) as Row[]).flatMap((e) => (e.evento_conceptos ?? []).map((c) => ({ ...c, eventoId: e.id, evento: e.nombre })));
+  if (error || rubros.length === 0) return [];
+  const { data: premium } = await admin.rpc('hogar_es_premium', { p_household: hh });
+  if (premium !== true) return [];
+  const { data: txs, error: txError } = await admin.from('transactions').select('evento_concepto_id, amount, date')
+    .in('evento_concepto_id', rubros.map((r) => r.id)).neq('type', 'income').limit(5000);
+  if (txError) return [];
+  const por = new Map<string, { gastado: number; ultimo: string }>();
+  for (const t of (txs ?? []) as { evento_concepto_id: string; amount: number | string; date: string }[]) {
+    const p = por.get(t.evento_concepto_id) ?? { gastado: 0, ultimo: t.date };
+    por.set(t.evento_concepto_id, { gastado: p.gastado + Number(t.amount), ultimo: t.date > p.ultimo ? t.date : p.ultimo });
+  }
+  return rubros.filter((r) => por.has(r.id)).map((r) => ({
+    id: r.id, nombre: r.nombre, eventoId: r.eventoId, evento: r.evento, presupuesto: Number(r.presupuesto) || 0,
+    gastado: por.get(r.id)!.gastado, ultimoGasto: por.get(r.id)!.ultimo.slice(0, 10),
+  }));
+}
+
 /** Todo lo que hace falta para decidir el aviso de hoy de un usuario. */
 export async function loadUserAvisoContext(
   admin: SupabaseClient,
@@ -40,7 +63,7 @@ export async function loadUserAvisoContext(
   const prevStart = `${addDays(`${month}-01`, -1).slice(0, 7)}-01`;
   const since = new Date(nowMs - 40 * 86_400_000).toISOString();
 
-  const [prefsRes, catsRes, subsRes, incRes, capsRes, txRes, lastRes, logRes, startRes] = await Promise.all([
+  const [prefsRes, catsRes, subsRes, incRes, capsRes, txRes, lastRes, logRes, startRes, rubrosEvento] = await Promise.all([
     admin.from('notification_preferences').select('*').eq('user_id', userId).maybeSingle(),
     admin.from('budget_categories').select('*').eq('household_id', hh),
     admin.from('budget_sub_items').select('*').eq('household_id', hh),
@@ -50,6 +73,7 @@ export async function loadUserAvisoContext(
     admin.from('transactions').select('date').eq('household_id', hh).order('date', { ascending: false }).limit(1),
     admin.from('notification_log').select('type, sent_at, payload').eq('user_id', userId).gte('sent_at', since),
     admin.from('month_starts').select('year_month, remind_monthly').eq('household_id', hh).order('year_month', { ascending: false }).limit(1),
+    rubrosParaAviso(admin, hh),
   ]);
 
   const log = ((logRes.data ?? []) as LogEntry[]);
@@ -74,6 +98,7 @@ export async function loadUserAvisoContext(
       lastTxDate: ((lastRes.data ?? [])[0] as { date?: string } | undefined)?.date ?? null,
       lastInactivityAt: lastInactivity,
       monthStartPending: !startRes.error && !!lastStart && lastStart.remind_monthly && lastStart.year_month !== month,
+      rubrosEvento,
     },
   };
 }

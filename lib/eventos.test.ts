@@ -1,43 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import {
-  CASI_PCT, PLANTILLAS, avance, gastadoPorConcepto, metaParaEvento, montoConcepto, parseNuevoEvento, plantillaDe,
+  CASI_PCT, avance, gastadoPorConcepto, metaParaEvento, parseNuevoEvento,
   puedeCrearEvento, resumenEvento, textoCuenta, textoFechas,
 } from './eventos'
 
 const TODAY = '2026-10-17'
-
-describe('plantillas', () => {
-  it('cumpleaños, graduación, vacación y boda traen conceptos; "En blanco" no', () => {
-    expect(PLANTILLAS.map((p) => p.tipo)).toEqual(['cumpleanos', 'graduacion', 'vacacion', 'boda', 'otro'])
-    for (const p of PLANTILLAS.slice(0, 4)) expect(p.conceptos.length).toBeGreaterThanOrEqual(8)
-    expect(plantillaDe('boda').conceptos).toContain('Luna de miel')
-    expect(plantillaDe('vacacion').conceptos).toContain('Hospedaje')
-    expect(plantillaDe('otro').conceptos).toEqual([])
-    expect(plantillaDe('raro').tipo).toBe('otro')
-  })
-})
-
-describe('parseNuevoEvento', () => {
-  it('limpia nombre y conceptos, ignora conceptos vacíos y acepta montos escritos', () => {
-    const r = parseNuevoEvento({
-      tipo: 'cumpleanos', nombre: '  Cumple   de Sofía ', fechaInicio: '2026-12-12', fechaFin: null,
-      conceptos: [{ nombre: 'Pastel', presupuesto: 'Q 450' }, { nombre: ' ', presupuesto: '10' }, { nombre: 'Piñata', presupuesto: '' }],
-    })
-    expect(r).toEqual({ ok: true, value: {
-      tipo: 'cumpleanos', nombre: 'Cumple de Sofía', fechaInicio: '2026-12-12', fechaFin: null,
-      conceptos: [{ nombre: 'Pastel', presupuesto: 450 }, { nombre: 'Piñata', presupuesto: 0 }],
-    } })
-  })
-  it('rechaza tipo, nombre, fechas y montos inválidos', () => {
-    expect(parseNuevoEvento({ tipo: 'fiesta', nombre: 'x' }).ok).toBe(false)
-    expect(parseNuevoEvento({ tipo: 'boda', nombre: '' }).ok).toBe(false)
-    expect(parseNuevoEvento({ tipo: 'boda', nombre: 'B', fechaInicio: '2026-12-10', fechaFin: '2026-12-01' }).ok).toBe(false)
-    expect(parseNuevoEvento({ tipo: 'boda', nombre: 'B', fechaInicio: '10/12/2026' }).ok).toBe(false)
-    expect(parseNuevoEvento({ tipo: 'boda', nombre: 'B', conceptos: [{ nombre: 'Salón', presupuesto: '-5' }] }).ok).toBe(false)
-    expect(montoConcepto('abc')).toBe(0)
-    expect(montoConcepto(-5)).toBeNull()
-  })
-})
 
 describe('resumen y gastado', () => {
   it('suma solo gastos asignados, por concepto', () => {
@@ -58,6 +25,41 @@ describe('resumen y gastado', () => {
     ])
     expect(r).toEqual({ presupuesto: 1950, gastado: 1580.5, restante: 369.5, pct: 81, pasados: 1, sinPresupuesto: 80 })
     expect(resumenEvento([]).pct).toBe(0)
+  })
+})
+
+describe('parseNuevoEvento', () => {
+  const ok = {
+    tipo: 'comunion', nombre: '  Comunión  de Sofía ', fechaInicio: '2027-03-20', personas: '60', total: 'Q 18,000',
+    rubros: [
+      { nombre: 'Banquete', presupuesto: 100.5, meses: [{ mes: '2027-01', monto: 50.25 }, { mes: '2027-03', monto: 50.25 }] },
+      { nombre: ' ', presupuesto: 10 },
+      { nombre: 'Imprevistos', presupuesto: 0, imprevistos: true },
+    ],
+  }
+  const error = (cambio: object) => { const r = parseNuevoEvento({ ...ok, ...cambio }); return r.ok ? null : r.error }
+  it('limpia, ignora rubros sin nombre y deja los interruptores encendidos', () => {
+    const r = parseNuevoEvento(ok)
+    expect(r.ok && r.value).toMatchObject({
+      nombre: 'Comunión de Sofía', personas: 60, total: 18000, borrador: false, sumarAlPlan: true, avisar80: true, familiaAsocia: true,
+      rubros: [{ nombre: 'Banquete', imprevistos: false }, { nombre: 'Imprevistos', imprevistos: true, meses: [] }],
+    })
+  })
+  it('para crear hacen falta fecha y presupuesto; un borrador solo necesita nombre', () => {
+    expect(error({ fechaInicio: null })).toMatch('fecha')
+    expect(error({ total: '' })).toMatch('presupuesto total')
+    expect(error({ fechaInicio: null, total: '', rubros: [], borrador: true })).toBeNull()
+    expect(error({ nombre: '', borrador: true })).toMatch('nombre')
+  })
+  it('rechaza lo que no cuadra', () => {
+    expect(error({ tipo: 'fiesta' })).toBeTruthy()
+    expect(error({ personas: 2.5 })).toBeTruthy()
+    expect(error({ total: 50 })).toMatch('pasan del presupuesto')
+    const conMeses = (meses: unknown) => error({ rubros: [{ nombre: 'A', presupuesto: 10, meses }] })
+    expect(conMeses([{ mes: '2027-01', monto: 9 }])).toMatch('no suman')
+    expect(conMeses([{ mes: '2027-13', monto: 10 }])).toMatch('meses')
+    expect(conMeses([{ mes: '2027-01', monto: 5 }, { mes: '2027-01', monto: 5 }])).toMatch('meses')
+    expect(error({ rubros: Array.from({ length: 41 }, () => ({ nombre: 'x' })) })).toMatch('40')
   })
 })
 

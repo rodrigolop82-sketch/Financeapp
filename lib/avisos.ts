@@ -8,24 +8,25 @@
 //   últimas 24 h (ventana móvil, así tampoco hay dos el mismo día), no se
 //   manda nada. 'apple_pay' no cuenta: es la respuesta a un pago que la
 //   persona acaba de hacer.
-// - Prioridad: vencimiento > tope > cierre > (inicio de mes) > inactividad > ingreso.
+// - Prioridad: vencimiento > tope > rubro de evento > cierre > (inicio de mes) > inactividad > ingreso.
 // - Cada aviso lleva una `key` que se guarda en notification_log.payload
 //   para no repetir el mismo (el mismo pago, el mismo tope en el mes…).
 
 import { analyzeMonth, longMonth, monthSaved, type CtfCategory, type CtfTx } from './como-te-fue';
 import { planLeaves, planSummary, spentByPart, type PlanIncome, type PlanSubItem } from './plan-del-mes';
+import { ejecucion } from './eventos/rubros';
 import { CAP_META, type CapKey } from './recomendaciones';
 
 /** Tipos que se guardan en notification_log.type. */
 export type NotificationType =
   | 'due' | 'cap' | 'month_end' | 'month_start' | 'inactivity' | 'income'
   | 'month_close' | 'apple_pay' | 'household' | 'trial' | 'bill' | 'weekly'
-  | 'recurring_reminder' | 'price_alert' | 'weekly_snapshot';
+  | 'recurring_reminder' | 'price_alert' | 'weekly_snapshot' | 'evento';
 
 /** Tipos que elige el cron, en orden de prioridad. */
-export type AvisoKind = 'due' | 'cap' | 'month_end' | 'month_start' | 'inactivity' | 'income';
+export type AvisoKind = 'due' | 'cap' | 'evento' | 'month_end' | 'month_start' | 'inactivity' | 'income';
 
-export const AVISO_PRIORITY: AvisoKind[] = ['due', 'cap', 'month_end', 'month_start', 'inactivity', 'income'];
+export const AVISO_PRIORITY: AvisoKind[] = ['due', 'cap', 'evento', 'month_end', 'month_start', 'inactivity', 'income'];
 
 export const DAY_MS = 86_400_000;
 /** Ventana del límite diario. */
@@ -93,7 +94,8 @@ export function resolveAvisoPrefs(row: Partial<Record<keyof AvisoPrefs, unknown>
 export function kindEnabled(kind: AvisoKind, prefs: AvisoPrefs): boolean {
   switch (kind) {
     case 'due': return prefs.due_enabled;
-    case 'cap': return prefs.cap_enabled;
+    case 'cap':
+    case 'evento': return prefs.cap_enabled;
     case 'month_end':
     case 'month_start': return prefs.month_close_enabled;
     case 'inactivity': return prefs.inactivity_enabled;
@@ -138,6 +140,13 @@ export function dueCopy(name: string, amount: number, fmt: Fmt) {
 
 export function capCopy(name: string, spent: number, cap: number, fmt: Fmt) {
   return { title: 'Te acercas a tu tope', body: `${name} va en ${fmt(spent)} de ${fmt(cap)} este mes.` };
+}
+
+export function eventoCopy(rubro: string, evento: string, spent: number, budget: number, fmt: Fmt) {
+  return {
+    title: spent > budget ? 'Te pasaste en un rubro' : 'Te acercas al tope de un rubro',
+    body: `${rubro} de ${evento} va en ${fmt(spent)} de ${fmt(budget)}.`,
+  };
 }
 
 export function inactivityCopy(days: number) {
@@ -236,6 +245,8 @@ export interface AvisoData {
   lastInactivityAt: string | null;
   /** Inicio de mes del mes anterior con "Recordarme cada día 1" y sin hacer el de este mes. */
   monthStartPending: boolean;
+  /** Rubros de eventos abiertos con "Avisarme si un rubro se acerca a su tope" (solo Premium). */
+  rubrosEvento?: { id: string; nombre: string; eventoId: string; evento: string; presupuesto: number; gastado: number; ultimoGasto: string }[];
 }
 
 /** Fijos (parte o categoría fija sin partes) que vencen mañana y siguen pendientes. */
@@ -314,6 +325,21 @@ export function capCandidates(d: AvisoData, fmt: Fmt): Aviso[] {
   return out.map((o) => o.aviso);
 }
 
+/** Un gasto del rubro en estos días hace que se avise (así no se repite cada mes). */
+export const EVENTO_RECENT_DAYS = 7;
+
+/** Rubros de eventos abiertos que llegaron al 80 % con un gasto reciente. */
+export function eventoCandidates(d: AvisoData, fmt: Fmt): Aviso[] {
+  return (d.rubrosEvento ?? [])
+    .filter((r) => r.presupuesto > 0 && daysBetween(r.ultimoGasto, d.today) <= EVENTO_RECENT_DAYS
+      && ['cerca', 'pasado'].includes(ejecucion(r.presupuesto, r.gastado).estado))
+    .sort((a, b) => b.gastado / b.presupuesto - a.gastado / a.presupuesto)
+    .map((r) => ({
+      kind: 'evento' as const, ...eventoCopy(r.nombre, r.evento, r.gastado, r.presupuesto, fmt),
+      url: `/eventos/${r.eventoId}`, key: `evento:${r.id}:${r.gastado > r.presupuesto ? 'pasado' : 'cerca'}`, tag: 'zafi-evento',
+    }));
+}
+
 /** El día de "Cierre de mes": cuánto ahorró el mes pasado y cuánto más podría. */
 export function monthEndCandidate(d: AvisoData, closeDay: number, fmt: Fmt): Aviso | null {
   const month = d.today.slice(0, 7);
@@ -373,7 +399,7 @@ export function incomeCandidates(d: AvisoData, fmt: Fmt): Aviso[] {
 export function buildCandidates(d: AvisoData, prefs: AvisoPrefs, fmt: Fmt): Aviso[] {
   const out: Aviso[] = [];
   if (prefs.due_enabled) out.push(...dueCandidates(d, fmt));
-  if (prefs.cap_enabled) out.push(...capCandidates(d, fmt));
+  if (prefs.cap_enabled) out.push(...capCandidates(d, fmt), ...eventoCandidates(d, fmt));
   if (prefs.month_close_enabled) {
     const end = monthEndCandidate(d, prefs.month_close_day, fmt);
     if (end) out.push(end);

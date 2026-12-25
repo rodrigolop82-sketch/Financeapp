@@ -44,7 +44,7 @@ export function AvanceBar({ presupuesto, gastado, fmt, inverse = false }: {
           <span className="block h-full border-l-2 border-[var(--zafi-card)] transition-[width] duration-[600ms]" style={{ width: `${a.barra.exceso * 100}%`, background: a.estado === 'sin_presupuesto' ? COLOR.sin_presupuesto : EXCESO }} />
         )}
       </span>
-      <span className="flex items-baseline justify-between gap-3 text-[13px] [font-variant-numeric:tabular-nums]">
+      <span className="flex items-baseline flex-wrap justify-between gap-x-3 text-[13px] [font-variant-numeric:tabular-nums]">
         <span className={muted}>
           {/* En el encabezado el monto gastado ya está arriba, en grande. */}
           {!inverse && <b className={`font-semibold ${strong}`}>{fmt(gastado)} </b>}
