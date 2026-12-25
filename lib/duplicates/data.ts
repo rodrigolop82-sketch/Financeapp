@@ -101,12 +101,21 @@ export async function applyMerges(supabase: Client, pairs: DuplicatePair[]): Pro
       for (const f of Object.keys(p.patch) as (keyof MergePatch)[]) keepBefore[f] = (p.a[f] ?? null) as string | null
 
       if (Object.keys(p.patch).length > 0) {
-        const { error } = await supabase.from('transactions').update(p.patch).eq('id', p.keepId)
+        let { error } = await supabase.from('transactions').update(p.patch).eq('id', p.keepId)
+        // Sin Premium los eventos son de solo lectura: se junta sin pasar el evento.
+        if (error?.message.includes('eventos_premium')) {
+          const { evento_concepto_id: _evento, ...patch } = p.patch
+          void _evento
+          delete keepBefore.evento_concepto_id
+          error = Object.keys(patch).length > 0
+            ? (await supabase.from('transactions').update(patch).eq('id', p.keepId)).error
+            : null
+        }
         if (error) throw new Error(error.message)
       }
       const { error: deleteError } = await supabase.from('transactions').delete().eq('id', p.dropId)
       if (deleteError) {
-        if (Object.keys(p.patch).length > 0) await supabase.from('transactions').update(keepBefore).eq('id', p.keepId)
+        if (Object.keys(keepBefore).length > 0) await supabase.from('transactions').update(keepBefore).eq('id', p.keepId)
         throw new Error(deleteError.message)
       }
       undo.restores.push({ keepId: p.keepId, droppedRow: row as Record<string, unknown>, keepBefore })

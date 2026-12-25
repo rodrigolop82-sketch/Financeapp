@@ -1,6 +1,6 @@
 -- Eventos (20261105): los miembros ven, quienes escriben editan nombre,
 -- fechas y conceptos; crear y reactivar solo por la API (service role).
--- Un gasto solo se asigna a un concepto de su hogar; al borrar el concepto
+-- Un gasto solo se asigna a un concepto de su hogar; al borrar el evento
 -- el gasto queda sin evento.
 \ir helpers.sql
 DO $$
@@ -66,11 +66,12 @@ BEGIN
     IF SQLERRM <> 'concepto_de_otro_hogar' THEN RAISE; END IF;
   END;
 
-  -- Borrar el concepto deja el gasto sin evento; borrar el evento borra sus conceptos.
+  -- Borrar el concepto pasa el gasto a Imprevistos (20261108); borrar el evento lo deja sin evento.
   DELETE FROM evento_conceptos WHERE id = c_pastel;
-  PERFORM assert_eq((SELECT evento_concepto_id FROM transactions WHERE id = tx), NULL::uuid, 'gasto queda sin evento');
-  PERFORM assert_eq((SELECT count(*) FROM transactions WHERE id = tx)::int, 1, 'el gasto no se borra');
+  PERFORM assert_eq((SELECT c.nombre FROM transactions t JOIN evento_conceptos c ON c.id = t.evento_concepto_id WHERE t.id = tx), 'Imprevistos', 'gasto pasa a imprevistos');
   DELETE FROM eventos WHERE id = ev;
   SELECT count(*) INTO n FROM evento_conceptos WHERE evento_id = ev;
   PERFORM assert_eq(n, 0, 'conceptos borrados con el evento');
+  PERFORM assert_eq((SELECT evento_concepto_id FROM transactions WHERE id = tx), NULL::uuid, 'gasto queda sin evento');
+  PERFORM assert_eq((SELECT count(*) FROM transactions WHERE id = tx)::int, 1, 'el gasto no se borra');
 END $$;
