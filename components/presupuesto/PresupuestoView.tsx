@@ -11,6 +11,12 @@ import { monthRange } from '@/lib/movimientos';
 import { getEmoji } from '@/lib/categories-ui';
 import { useFormatMoney } from '@/lib/hooks/useFormatMoney';
 import { DELETE_UNDO_MS } from '@/lib/transactions/undo-delete';
+import { PresupuestoDelMes } from '@/components/eventos/PlanMensual';
+import { Chevron, ListCard, ROW_DIVIDER, RowBody, Tile } from '@/components/layout/Pantalla';
+import { RowAmount } from '@/components/plan/ui';
+import { plantillaDe } from '@/lib/eventos';
+import { loadEventos, type Evento } from '@/lib/eventos-data';
+import { planMensual, rangoPlanMensual } from '@/lib/eventos/plan-mensual';
 import { sinEventos } from '@/lib/eventos/gasto';
 import {
   allocateReceived, categoryPlan, expenseStatus, goalStatus, incomeAmountFromMonthly, incomeMonthly, incomeStatus,
@@ -20,7 +26,7 @@ import {
 import { BottomSheet } from '@/components/transactions/BottomSheet';
 import { UndoToast } from '@/components/transactions/UndoToast';
 import { StatusToast, type StatusMessage } from '@/components/movimientos/StatusToast';
-import { TEXT_MUTED } from '@/components/movimientos/ui';
+import { TEXT_MUTED, TEXT_STRONG } from '@/components/movimientos/ui';
 import { PlanSummaryCard } from '@/components/presupuesto/PlanSummaryCard';
 import { PlanGroups, type PlanGroupVM, type PlanRowVM } from '@/components/presupuesto/PlanGroups';
 import { EditPlanSheet, type EditPlanTarget, type PlanDraft } from '@/components/presupuesto/EditPlanSheet';
@@ -110,6 +116,7 @@ export function PresupuestoView() {
   /** Categoría cuya hoja "Sin parte" está abierta. */
   const [looseCat, setLooseCat] = useState<string | null>(null);
   const [assigningId, setAssigningId] = useState<string | null>(null);
+  const [eventos, setEventos] = useState<Evento[]>([]);
   const [caps, setCaps] = useState<Record<CapKey, number>>(resolveCaps(null));
   // La alerta de topes aparece al guardar un cambio del plan.
   const [capAlertArmed, setCapAlertArmed] = useState(false);
@@ -125,7 +132,7 @@ export function PresupuestoView() {
     const hid = hh.id as string;
     const from = monthRange(prevMonth).from;
     const to = monthRange(month).to;
-    const [{ data: cats }, { data: subs }, { data: entries }, txRes, capsRes, debtRows] = await Promise.all([
+    const [{ data: cats }, { data: subs }, { data: entries }, txRes, capsRes, debtRows, evs] = await Promise.all([
       supabase.from('budget_categories').select('*').eq('household_id', hid).order('created_at', { ascending: true }),
       supabase.from('budget_sub_items').select('*').eq('household_id', hid).order('created_at', { ascending: true }),
       supabase.from('income_entries').select('*').eq('household_id', hid).order('created_at', { ascending: true }),
@@ -138,7 +145,9 @@ export function PresupuestoView() {
       // Sin la migración de topes falla y se usan los recomendados.
       supabase.from('spending_caps').select('cap_key, pct').eq('household_id', hid),
       loadDeudas(supabase, hid, { columns: 'balance, min_payment, is_paid' }),
+      loadEventos(supabase, hid),
     ]);
+    setEventos(evs ?? []);
     setCaps(resolveCaps(capsRes.error ? null : capsRes.data));
     // Si no se pudieron leer, no se esconde nada.
     setHayDeudas(debtRows ? resumenDeudas(debtRows).hayDeudas : true);
@@ -702,6 +711,10 @@ export function PresupuestoView() {
     if (ref.kind === 'income' && ref.id) void guarded(() => removeIncome(ref.id!));
   }
 
+  // Lo esperado de los eventos se suma aparte: no cambia tus categorías ni lo que queda sin asignar.
+  const conEventos = planMensual({ mes: month, mesActual: month, categories: planCats, subs: subItems, eventos });
+  const rangoEventos = rangoPlanMensual(eventos, [], month);
+
   if (loading) return <SkeletonRows count={6} className="mt-3" />;
 
   return (
@@ -752,7 +765,39 @@ export function PresupuestoView() {
             />
           )}
 
+          {conEventos.eventos > 0 && (
+            <PresupuestoDelMes plan={conEventos} fmt={fmt}>
+              <Link href="/plan/mensual" className="-mb-2 mt-1 flex h-11 items-center self-start text-[14px] font-semibold text-[#93C5FD]">Ver plan mensual ›</Link>
+            </PresupuestoDelMes>
+          )}
+
           <PlanGroups groups={[incomeGroup, ...expenseGroups]} />
+
+          {conEventos.porEvento.length > 0 && (
+            <>
+              <div className="mt-[18px] flex items-baseline justify-between px-1 pb-2">
+                <h2 className={`text-[15px] font-bold ${TEXT_STRONG}`}>Eventos <span className={`ml-1 text-[13px] font-normal ${TEXT_MUTED}`}>aparte de tu día a día</span></h2>
+                <span className={`font-outfit text-[15px] font-bold ${TEXT_STRONG}`}>{fmt(conEventos.eventos)}</span>
+              </div>
+              <ListCard>
+                {conEventos.porEvento.map((e) => {
+                  const ev = eventos.find((x) => x.id === e.eventoId)!;
+                  const gastado = Object.values(ev.gastado).reduce((s, g) => s + (g[month] ?? 0), 0);
+                  return (
+                    <Link key={e.eventoId} href={`/eventos/${e.eventoId}`} className={`flex items-center gap-3 py-3 ${ROW_DIVIDER}`}>
+                      <RowBody
+                        tile={<Tile>{plantillaDe(ev.tipo).emoji}</Tile>}
+                        name={e.nombre}
+                        help={gastado === 0 ? 'Nada gastado todavía' : gastado > e.total ? `Llevas ${fmt(gastado)} · ${fmt(gastado - e.total)} de más` : `Llevas ${fmt(gastado)} · quedan ${fmt(e.total - gastado)}`}
+                      />
+                      <RowAmount>{fmt(e.total)}</RowAmount>
+                      <Chevron />
+                    </Link>
+                  );
+                })}
+              </ListCard>
+            </>
+          )}
 
           <p className={`mx-1 mt-3.5 text-center text-[13px] leading-normal [text-wrap:pretty] ${TEXT_MUTED}`}>
             Toca cualquier categoría para cambiar cuánto planeas.
@@ -765,6 +810,11 @@ export function PresupuestoView() {
             >
               Pagos del mes ›
             </Link>
+            {conEventos.eventos === 0 && rangoEventos.hasta > month && (
+              <Link href="/plan/mensual" className="flex min-h-[44px] items-center justify-center text-sm font-semibold text-electric">
+                Plan de los próximos meses ›
+              </Link>
+            )}
             <Link
               href="/plan?s=metas&v=retos"
               className={`flex min-h-[44px] items-center justify-center text-sm font-semibold text-electric`}

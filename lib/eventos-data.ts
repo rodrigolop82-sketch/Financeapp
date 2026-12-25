@@ -100,10 +100,12 @@ export async function loadEventos(supabase: SupabaseClient, householdId?: string
     })
 }
 
-/** Lo esperado de cada rubro que se guardó al cerrar ese mes ([] si no hay o falla). */
-export async function loadFotosEventos(supabase: SupabaseClient, householdId: string, mes: string): Promise<FotoRubro[]> {
-  const { data } = await supabase.from('evento_plan_snapshots').select('evento_id, concepto_id, nombre, mes, monto')
-    .eq('household_id', householdId).eq('mes', `${mes}-01`)
+/** Lo esperado de cada rubro que se guardó al cerrar ese mes, o todos sin `mes` ([] si no hay o falla). */
+export async function loadFotosEventos(supabase: SupabaseClient, householdId: string, mes?: string): Promise<FotoRubro[]> {
+  let q = supabase.from('evento_plan_snapshots').select('evento_id, concepto_id, nombre, mes, monto')
+    .eq('household_id', householdId)
+  if (mes) q = q.eq('mes', `${mes}-01`)
+  const { data } = await q
   return ((data ?? []) as { evento_id: string; concepto_id: string | null; nombre: string; mes: string; monto: number | string }[])
     .map((f) => ({ eventoId: f.evento_id, rubroId: f.concepto_id, nombre: f.nombre, mes: f.mes.slice(0, 7), monto: Number(f.monto) || 0 }))
 }

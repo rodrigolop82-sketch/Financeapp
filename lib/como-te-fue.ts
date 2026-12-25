@@ -11,7 +11,7 @@
 
 import { sinEventos } from './eventos/gasto';
 import {
-  categoryPlan, planSummary, subMonthly, type PlanCategory, type PlanIncome, type PlanSubItem,
+  categoryPlan, planDelMes, planSummary, subMonthly, type PlanCategory, type PlanIncome, type PlanSubItem,
 } from './plan-del-mes';
 import {
   buildRecommendations, CAP_KEYS, categoryCapKeys, planByCapKey, planOverCaps,
@@ -562,7 +562,7 @@ export function analyzeMonth(
   const planOf: Record<string, number> = {};
   const kindOf: Record<string, ExpenseKind> = {};
   for (const c of categories) {
-    planOf[c.id] = c.id in snapshots ? snapshots[c.id] : round2(categoryPlan(c, subs));
+    planOf[c.id] = planDelMes(c, subs, snapshots);
     const s = spend[c.id];
     kindOf[c.id] = s && s.spent > 0
       ? (s.fixedSpent * 2 >= s.spent ? 'fijo' : 'variable')
