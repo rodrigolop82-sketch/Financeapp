@@ -16,7 +16,7 @@ export const dynamic = 'force-dynamic'
 /**
  * Cron diario (vercel.json, 8:00 de Guatemala). Para cada usuario con un
  * teléfono suscrito junta sus datos y manda como mucho UN aviso, el de mayor
- * prioridad: vencimiento > tope > cierre > inactividad > ingreso
+ * prioridad: vencimiento > tope > rubro de evento > cierre > inactividad > ingreso
  * (lib/avisos.ts decide; aquí solo se juntan datos y se envía).
  * Sin CRON_SECRET en producción no corre; sin llaves VAPID no envía nada.
  */
@@ -53,7 +53,7 @@ export async function GET(req: NextRequest) {
   const today = localToday()
   const fmt = (n: number) => formatMoney(n)
   const results: Record<AvisoKind | 'skippedToday' | 'nothing' | 'noDevice', number> = {
-    due: 0, cap: 0, month_end: 0, month_start: 0, inactivity: 0, income: 0, skippedToday: 0, nothing: 0, noDevice: 0,
+    due: 0, cap: 0, evento: 0, month_end: 0, month_start: 0, inactivity: 0, income: 0, skippedToday: 0, nothing: 0, noDevice: 0,
   }
 
   const deviceUsers = await usersWithDevices(admin)

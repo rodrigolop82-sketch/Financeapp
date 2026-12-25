@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   AVISO_PRIORITY, DEFAULT_AVISO_PREFS, addDays, applePayCopy, buildCandidates, capCandidates, countsTowardDailyLimit,
   daysBetween, dueCandidates, dueDateIn, inactivityCandidate, incomeCandidates, monthEndCandidate, monthEndCopy,
-  monthStartCandidate, notifiedWithinDay, pickAviso, resolveAvisoPrefs, type Aviso, type AvisoData, type LogEntry,
+  monthStartCandidate, eventoCandidates, notifiedWithinDay, pickAviso, resolveAvisoPrefs, type Aviso, type AvisoData, type LogEntry,
 } from './avisos';
 import { DEFAULT_CAPS } from './recomendaciones';
 
@@ -50,8 +50,8 @@ describe('límite diario', () => {
 
 describe('pickAviso', () => {
   const all = [aviso('income'), aviso('inactivity'), aviso('month_end'), aviso('cap'), aviso('due')];
-  it('prioridad: vencimiento > tope > cierre > inactividad > ingreso', () => {
-    expect(AVISO_PRIORITY.filter((k) => k !== 'month_start')).toEqual(['due', 'cap', 'month_end', 'inactivity', 'income']);
+  it('prioridad: vencimiento > tope > rubro de evento > cierre > inactividad > ingreso', () => {
+    expect(AVISO_PRIORITY.filter((k) => k !== 'month_start')).toEqual(['due', 'cap', 'evento', 'month_end', 'inactivity', 'income']);
     const prefs = { ...DEFAULT_AVISO_PREFS, income_enabled: true };
     expect(pickAviso(all, prefs, [], NOW)?.kind).toBe('due');
     expect(pickAviso(all.filter((a) => a.kind !== 'due'), prefs, [], NOW)?.kind).toBe('cap');
@@ -200,5 +200,19 @@ describe('Apple Pay', () => {
     expect(applePayCopy(85, 'Starbucks', q).body).toBe('Registramos Q 85.00 en Starbucks con Apple Pay. Toca para elegir categoría.');
     expect(applePayCopy(85, 'Starbucks', q, '☕ Café').body).toContain('con Apple Pay: ☕ Café.');
     expect(applePayCopy(85, 'Walmart', q, null, 'por el aviso de BAM').body).toBe('Registramos Q 85.00 en Walmart por el aviso de BAM. Toca para elegir categoría.');
+  });
+});
+
+describe('rubros de eventos', () => {
+  const r = (gastado: number, ultimoGasto = '2026-10-12', id = 'r1') =>
+    ({ id, nombre: 'Banquete', eventoId: 'e1', evento: 'Comunión', presupuesto: 1000, gastado, ultimoGasto });
+  it('avisa desde el 80 % y cuando se pasa', () => {
+    expect(eventoCandidates(data({ rubrosEvento: [r(799)] }), fmt)).toEqual([]);
+    expect(eventoCandidates(data({ rubrosEvento: [r(800)] }), fmt)[0]).toMatchObject({ kind: 'evento', url: '/eventos/e1', key: 'evento:r1:cerca', body: 'Banquete de Comunión va en Q 800 de Q 1,000.' });
+    expect(eventoCandidates(data({ rubrosEvento: [r(850), r(1200, '2026-10-12', 'r2')] }), fmt).map((a) => a.key)).toEqual(['evento:r2:pasado', 'evento:r1:cerca']);
+  });
+  it('sin gastos recientes o sin eventos no avisa', () => {
+    expect(eventoCandidates(data({ rubrosEvento: [r(900, '2026-09-01')] }), fmt)).toEqual([]);
+    expect(eventoCandidates(data(), fmt)).toEqual([]);
   });
 });

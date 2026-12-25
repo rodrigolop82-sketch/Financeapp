@@ -5,8 +5,8 @@ import { parseNuevoEvento, puedeCrearEvento } from '@/lib/eventos'
 
 export const dynamic = 'force-dynamic'
 
-// Crear un evento con sus conceptos. Pasa por aquí (y no por el cliente)
-// para revisar que sea Premium: Eventos es parte de Premium.
+// Crear un evento (o su borrador) con sus rubros y meses. Pasa por aquí (y no
+// por el cliente) para revisar que sea Premium: Eventos es parte de Premium.
 export async function POST(request: Request) {
   const ctx = await householdContext({ write: true })
   if (ctx instanceof NextResponse) return ctx
@@ -19,16 +19,15 @@ export async function POST(request: Request) {
   }
 
   const { data, error } = await ctx.admin.from('eventos').insert({
-    household_id: ctx.householdId, tipo: v.tipo, nombre: v.nombre,
-    fecha_inicio: v.fechaInicio, fecha_fin: v.fechaFin, created_by: ctx.userId,
+    household_id: ctx.householdId, created_by: ctx.userId, tipo: v.tipo, nombre: v.nombre, fecha_inicio: v.fechaInicio,
+    personas: v.personas, presupuesto_total: v.total, borrador: v.borrador,
+    sumar_al_plan: v.sumarAlPlan, avisar_80: v.avisar80, familia_asocia: v.familiaAsocia,
   }).select('id').single()
   if (error || !data) return NextResponse.json({ error: 'No se pudo crear el evento' }, { status: 500 })
 
-  if (v.conceptos.length > 0) {
-    const { error: cErr } = await ctx.admin.from('evento_conceptos').insert(
-      v.conceptos.map((c, i) => ({ evento_id: data.id, household_id: ctx.householdId, nombre: c.nombre, presupuesto: c.presupuesto, orden: i })),
-    )
-    if (cErr) {
+  if (v.rubros.length > 0) {
+    const { error: rErr } = await ctx.admin.rpc('guardar_evento_rubros', { p_evento: data.id, p_rubros: v.rubros, p_total: v.total })
+    if (rErr) {
       await ctx.admin.from('eventos').delete().eq('id', data.id)
       return NextResponse.json({ error: 'No se pudo crear el evento' }, { status: 500 })
     }

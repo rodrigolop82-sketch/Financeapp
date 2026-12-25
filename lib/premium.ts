@@ -86,9 +86,9 @@ export function premiumGate(reason: PremiumReason, ctx: {
       return {
         emoji: '🎉',
         title: 'Eventos es parte de Premium',
-        subtitle: 'Arma el presupuesto de un cumpleaños, una graduación, unas vacaciones o una boda, y ve cuánto llevas gastado.',
+        subtitle: 'Un presupuesto propio para cada evento, con los meses de gasto que tú defines.',
         plan,
-        perks: ['Plantillas con conceptos sugeridos', 'Lo gastado contra lo planeado, concepto por concepto', 'Una meta para ahorrar antes del evento'],
+        perks: ['Plantillas con rubros, montos y meses', 'Lo gastado contra lo planeado, rubro por rubro', 'Aviso cuando un rubro llega al 80%'],
         cta: 'Ver Premium',
         href: href('eventos'),
       }

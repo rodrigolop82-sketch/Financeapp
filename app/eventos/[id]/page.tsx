@@ -1,15 +1,16 @@
 'use client'
 
-// Detalle de un evento: presupuesto contra lo gastado por concepto, los
-// gastos asignados, "Ahorrar para esto" (meta) y terminar o eliminar.
+// Detalle de un evento: cuánto falta, cuánto pesa cada mes, sus rubros, lo que
+// viene, los gastos asignados, "Ahorrar para esto" (meta) y terminar o eliminar.
+// Sin Premium se ve igual pero sin editar (terminar y eliminar sí se puede).
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { AppShell } from '@/components/layout/AppShell'
 import {
-  BADGE_WARN, DANGER_TEXT_BUTTON, ErrorBox, FieldLabel, GroupTitle, HERO, HERO_MUTED, HERO_STYLE, INPUT_48, LINK_TEXT, ListCard,
-  PageHeader, ROW_DIVIDER, RowBody, SheetHeader, Tile,
+  DANGER_TEXT_BUTTON, ErrorBox, FieldLabel, GroupTitle, HERO, HERO_MUTED, HERO_STYLE, INPUT_48, LINK_TEXT, ListCard,
+  PageHeader, PillButton, ROW_DIVIDER, RowBody, SheetHeader, Tile,
 } from '@/components/layout/Pantalla'
 import { PRIMARY_BUTTON, TEXT_MUTED, TEXT_STRONG, TILE_BG } from '@/components/movimientos/ui'
 import { AddRow, Note, ProgressBar, RowAmount } from '@/components/plan/ui'
@@ -21,11 +22,19 @@ import { createClient } from '@/lib/supabase'
 import { getUserHousehold } from '@/lib/household'
 import { localToday } from '@/lib/dates'
 import { useFormatMoney } from '@/lib/hooks/useFormatMoney'
-import { useViewOnly } from '@/lib/hooks/useEffectivePlan'
+import { useEffectivePlan } from '@/lib/hooks/useEffectivePlan'
+import { isPremium } from '@/lib/plans'
+import { longMonth } from '@/lib/como-te-fue'
 import { notifyScoreInputsChanged } from '@/lib/score-feedback'
-import { MAX_CONCEPTOS, metaParaEvento, montoConcepto, plantillaDe, textoCuenta, textoFechas } from '@/lib/eventos'
-import { loadEventos, type Evento } from '@/lib/eventos-data'
-import { AvanceBar } from '@/components/eventos/AvanceBar'
+import { MAX_NOMBRE, metaParaEvento, personasEvento, plantillaDe, textoCuenta, textoFechas } from '@/lib/eventos'
+import { gastadoRubro, loadEventos, type Evento } from '@/lib/eventos-data'
+import { mesCargado, mesCorto, porVenir, revisar, textoRevision } from '@/lib/eventos/estado'
+import { calendario } from '@/lib/eventos/plan'
+import { ejecucion, mesesDeRubro } from '@/lib/eventos/rubros'
+import { CalendarioEvento, EstadoBadge, SwitchRow } from '@/components/eventos/ui'
+import { CARD } from '@/components/resumen/ctf-ui'
+import { openAddSheet } from '@/components/dashboard/BottomNav'
+import { TRANSACTIONS_CHANGED_EVENT } from '@/components/add/AddSheet'
 
 const BACK = { label: 'Eventos', href: '/plan?s=eventos' }
 
@@ -33,7 +42,6 @@ interface TxRow { id: string; description: string | null; amount: number; date: 
 interface GoalRow { id: string; name: string; target_amount: number; current_amount: number }
 
 type Sheet =
-  | { kind: 'concepto'; id: string | null; nombre: string; presupuesto: string }
   | { kind: 'evento' }
   | { kind: 'eliminar' }
 
@@ -42,7 +50,7 @@ export default function EventoPage() {
   const router = useRouter()
   const params = useSearchParams()
   const fmt = useFormatMoney()
-  const viewOnly = useViewOnly()
+  const plan = useEffectivePlan()
   const supabase = useMemo(() => createClient(), [])
   const today = localToday()
 
@@ -63,9 +71,10 @@ export default function EventoPage() {
     setHouseholdId(hh.id)
     const rows = await loadEventos(supabase, hh.id, { id })
     const ev = rows?.[0] ?? null
+    if (ev?.borrador) { router.replace(`/eventos/nuevo?borrador=${id}`); return }
     setEvento(ev)
     if (!ev) return
-    const cIds = ev.conceptos.map((c) => c.id)
+    const cIds = ev.rubros.map((c) => c.id)
     const [{ data: t }, { data: g }] = await Promise.all([
       cIds.length
         ? supabase.from('transactions').select('id, description, amount, date, evento_concepto_id').in('evento_concepto_id', cIds).neq('type', 'income').order('date', { ascending: false }).limit(200)
@@ -78,12 +87,22 @@ export default function EventoPage() {
     setGoal(g ? { ...(g as GoalRow), target_amount: Number((g as GoalRow).target_amount), current_amount: Number((g as GoalRow).current_amount) } : null)
   }, [supabase, router, id])
 
-  useEffect(() => { void load() }, [load])
-
-  // Recién creado: un aviso de bienvenida.
   useEffect(() => {
-    if (params.get('nuevo') !== '1') return
-    setMessage({ text: 'Evento creado. Al agregar un gasto, asígnalo a este evento.', tone: 'ok' })
+    void load()
+    const onChange = () => { void load() }
+    window.addEventListener(TRANSACTIONS_CHANGED_EVENT, onChange)
+    return () => window.removeEventListener(TRANSACTIONS_CHANGED_EVENT, onChange)
+  }, [load])
+
+  // Recién creado o recién guardado: un aviso.
+  useEffect(() => {
+    const nuevo = params.get('nuevo') === '1'
+    if (!nuevo && params.get('guardado') !== '1') return
+    const plantilla = params.get('plantilla')
+    setMessage(
+      plantilla === '0' ? { text: 'Rubros guardados, pero no se pudo guardar la plantilla.', tone: 'error' }
+      : { text: nuevo ? 'Evento creado. Al agregar un gasto, asígnalo a este evento.' : plantilla ? 'Rubros guardados. La plantilla está en Nuevo evento.' : 'Rubros guardados', tone: 'ok' },
+    )
     router.replace(`/eventos/${id}`, { scroll: false })
   }, [params, router, id])
 
@@ -99,47 +118,34 @@ export default function EventoPage() {
 
   const ev = evento
   const p = plantillaDe(ev.tipo)
-  const r = ev.resumen
+  const mes = today.slice(0, 7)
   const cuenta = ev.archivedAt ? 'Terminado' : textoCuenta(ev.fechaInicio, ev.fechaFin, today)
-  const canWrite = !viewOnly
-  const nombreConcepto = new Map(ev.conceptos.map((c) => [c.id, c.nombre]))
+  const canWrite = !!plan && plan.access !== 'view'
+  const canEdit = canWrite && isPremium(plan.plan)
+  const nombreRubro = new Map(ev.rubros.map((c) => [c.id, c.nombre]))
+  const revision = ev.archivedAt ? null : textoRevision(revisar(ev.rubros, ev.total, ev.gastado), fmt)
+  const cal = calendario(ev, ev.gastado)
+  const delMes = cal.find((c) => c.mes === mes)
+  const cargado = ev.archivedAt ? null : mesCargado(cal, mes)
+  const viene = ev.archivedAt ? [] : porVenir(ev, ev.gastado, mes)
+  const editarRubros = `/eventos/${ev.id}/rubros`
   const fail = (text = 'No se pudo guardar. Intenta de nuevo.') => setMessage({ text, tone: 'error' })
 
-  async function guardarConcepto(s: Extract<Sheet, { kind: 'concepto' }>) {
-    const nombre = s.nombre.replace(/\s+/g, ' ').trim()
-    const presupuesto = montoConcepto(s.presupuesto)
-    if (!nombre) { fail('Ponle nombre al concepto.'); return }
-    if (presupuesto === null) { fail('Revisa el monto.'); return }
+  async function guardarEvento(f: DatosEvento) {
+    const personas = personasEvento(f.personas.trim())
+    if (!f.nombre.trim()) { fail('Ponle nombre al evento.'); return }
+    if (f.inicio && f.fin && f.fin < f.inicio) { fail('La fecha final es antes de la inicial.'); return }
+    if (personas === undefined) { fail('Revisa cuántas personas son.'); return }
     setBusy(true)
-    const { error } = s.id
-      ? await supabase.from('evento_conceptos').update({ nombre, presupuesto }).eq('id', s.id)
-      : await supabase.from('evento_conceptos').insert({ evento_id: ev.id, household_id: householdId, nombre, presupuesto, orden: ev.conceptos.length })
+    const { error } = await supabase.from('eventos').update({
+      nombre: f.nombre.replace(/\s+/g, ' ').trim(), fecha_inicio: f.inicio || null, fecha_fin: f.fin || null, personas,
+      sumar_al_plan: f.sumarAlPlan, avisar_80: f.avisar80, familia_asocia: f.familiaAsocia, updated_at: new Date().toISOString(),
+    }).eq('id', ev.id)
     setBusy(false)
     if (error) { fail(); return }
     setSheet(null)
-    await load()
-  }
-
-  async function quitarConcepto(conceptoId: string) {
-    setBusy(true)
-    const { error } = await supabase.from('evento_conceptos').delete().eq('id', conceptoId)
-    setBusy(false)
-    if (error) { fail(); return }
-    setSheet(null)
-    setMessage({ text: 'Concepto quitado. Sus gastos siguen en Movimientos.', tone: 'ok' })
-    await load()
-  }
-
-  async function guardarEvento(nombre: string, inicio: string, fin: string) {
-    if (!nombre.trim()) { fail('Ponle nombre al evento.'); return }
-    if (inicio && fin && fin < inicio) { fail('La fecha final es antes de la inicial.'); return }
-    setBusy(true)
-    const { error } = await supabase.from('eventos')
-      .update({ nombre: nombre.replace(/\s+/g, ' ').trim(), fecha_inicio: inicio || null, fecha_fin: fin || null, updated_at: new Date().toISOString() })
-      .eq('id', ev.id)
-    setBusy(false)
-    if (error) { fail(); return }
-    setSheet(null)
+    const cambioMes = (f.inicio || '').slice(0, 7) !== (ev.fechaInicio ?? '').slice(0, 7) && ev.rubros.some((r) => r.meses.length > 0)
+    setMessage({ text: cambioMes ? 'Guardado. Revisa los meses de cada rubro: siguen como estaban.' : 'Guardado', tone: 'ok' })
     await load()
   }
 
@@ -165,10 +171,10 @@ export default function EventoPage() {
 
   /** "Ahorrar para esto": crea la meta con el presupuesto y la fecha del evento. */
   async function ahorrar() {
-    if (r.presupuesto <= 0) { fail('Primero anota cuánto piensas gastar.'); return }
+    if (ev.total <= 0) { fail('Primero anota cuánto piensas gastar.'); return }
     setBusy(true)
     const { data: { user } } = await supabase.auth.getUser()
-    const m = metaParaEvento({ tipo: ev.tipo, nombre: ev.nombre, fechaInicio: ev.fechaInicio }, r.presupuesto, today)
+    const m = metaParaEvento({ tipo: ev.tipo, nombre: ev.nombre, fechaInicio: ev.fechaInicio }, ev.total, today)
     const { data, error } = await supabase.from('financial_goals').insert({
       user_id: user?.id, household_id: householdId, name: m.name, emoji: m.emoji, target_amount: m.targetAmount,
       monthly_contribution: m.monthlyContribution, target_date: m.targetDate, goal_type: m.goalType, shared: true,
@@ -181,66 +187,123 @@ export default function EventoPage() {
     await load()
   }
 
-  const subtitle = [textoFechas(ev.fechaInicio, ev.fechaFin, today), cuenta].filter(Boolean).join(' · ')
+  const conAnio = (m: string) => m.slice(0, 4) !== mes.slice(0, 4)
 
   return (
     <AppShell title={ev.nombre} currentPath="/plan" hideMobileBar>
       <div className="mx-auto flex max-w-2xl flex-col pb-10 lg:mx-0 zafi-stagger">
-        <PageHeader back={BACK} title={`${p.emoji} ${ev.nombre}`} subtitle={subtitle} />
+        <PageHeader
+          back={BACK}
+          title={`${p.emoji} ${ev.nombre}`}
+          right={canEdit && <PillButton onClick={() => router.push(editarRubros)}>Editar rubros</PillButton>}
+        />
 
-        <section className={`flex flex-col gap-2 p-5 ${HERO}`} style={HERO_STYLE}>
-          <span className={`text-[13px] font-semibold ${HERO_MUTED}`}>Llevas gastado</span>
-          <span className="font-outfit text-[34px] font-extrabold leading-none">{fmt(r.gastado)}</span>
-          <div className="mt-1.5">
-            <AvanceBar presupuesto={r.presupuesto} gastado={r.gastado} fmt={fmt} inverse />
+        <section className={`mt-3 flex flex-col gap-4 p-5 ${HERO}`} style={HERO_STYLE}>
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <span className="font-outfit text-[26px] font-extrabold leading-none">{cuenta ?? 'Sin fecha'}</span>
+              <span className={`text-sm ${HERO_MUTED}`}>
+                {[ev.fechaInicio ? textoFechas(ev.fechaInicio, ev.fechaFin, today) : null, ev.personas ? `${ev.personas} ${ev.personas === 1 ? 'persona' : 'personas'}` : null].filter(Boolean).join(' · ')}
+              </span>
+            </div>
+            <EstadoBadge evento={ev} inverse />
           </div>
+          <div className="flex flex-col gap-2">
+            <div className="h-2.5 overflow-hidden rounded-full bg-white/15" role="progressbar" aria-label="Ejecutado" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, ev.ejecucion.pct ?? 0)}>
+              <div className="h-full rounded-full transition-[width] duration-[600ms]" style={{ width: `${Math.min(100, ev.ejecucion.pct ?? 0)}%`, background: ev.ejecucion.exceso > 0 ? '#F87171' : '#60A5FA' }} />
+            </div>
+            <div className={`flex flex-wrap justify-between gap-x-3 text-[13px] ${HERO_MUTED}`}>
+              <span>{ev.ejecucion.pct === null ? 'Sin presupuesto' : `${ev.ejecucion.pct}% ejecutado`}</span>
+              {delMes && <span className="first-letter:uppercase">{longMonth(mes)}: {fmt(delMes.ejecutado)}{delMes.planeado > 0 && ` de ${fmt(delMes.planeado)}`}</span>}
+            </div>
+          </div>
+          <dl className="grid grid-cols-3 gap-2.5 border-t border-white/15 pt-3.5">
+            {[['Presupuesto', ev.total], ['Gastado', ev.ejecucion.gastado], ev.ejecucion.exceso > 0 ? ['Te pasaste', ev.ejecucion.exceso] : ['Por ejecutar', ev.ejecucion.porEjecutar]].map(([k, v]) => (
+              <div key={k} className="flex min-w-0 flex-col gap-0.5">
+                <dt className={`text-[13px] ${HERO_MUTED}`}>{k}</dt>
+                <dd className="font-outfit text-[17px] font-extrabold">{fmt(v as number)}</dd>
+              </div>
+            ))}
+          </dl>
         </section>
-        {r.pasados > 0 && (
-          <Note tone="warn">{r.pasados === 1 ? 'Un concepto ya pasó' : `${r.pasados} conceptos ya pasaron`} su presupuesto.</Note>
+        {revision && <Note tone="warn">{revision}.</Note>}
+        {plan && canWrite && !canEdit && (
+          <Note>Editar eventos es parte de Premium. <Link href="/planes?from=eventos" className="font-bold underline underline-offset-2">Ver planes</Link></Note>
         )}
 
-        <GroupTitle>Conceptos</GroupTitle>
+        {cal.length > 0 && (
+          <>
+            <GroupTitle>Calendario de ejecución</GroupTitle>
+            <section className={`flex flex-col gap-3.5 p-4 ${CARD}`}>
+              <h3 className={`text-[16px] font-bold ${TEXT_STRONG}`}>Cuánto pesa el evento cada mes</h3>
+              <CalendarioEvento meses={cal} mesActual={mes} fmt={fmt} />
+              {cargado && (
+                <Note tone="warn" className="">
+                  <span className="first-letter:uppercase">{longMonth(cargado.mes)}</span> concentra {cargado.pct}% del evento ({fmt(cargado.monto)}).
+                  {canEdit && <> <Link href={editarRubros} className="font-bold underline underline-offset-2">Repartir</Link></>}
+                </Note>
+              )}
+            </section>
+          </>
+        )}
+
+        <GroupTitle>Rubros y meses de gasto</GroupTitle>
         <ListCard>
-          {ev.conceptos.map((c) => {
-            const pasado = c.presupuesto > 0 && c.gastado > c.presupuesto
+          {ev.rubros.map((c) => {
+            const e = ejecucion(c.presupuesto, gastadoRubro(ev.gastado, c.id))
+            const meses = mesesDeRubro(c, ev.fechaInicio)
+            const color = e.estado === 'pasado' ? '#EF4444' : e.estado === 'cerca' ? '#F59E0B' : '#2563EB'
+            const ayuda = e.estado === 'sin_gastos'
+              ? (c.imprevistos && ev.total > 0 ? `Reserva · ${Math.round((c.presupuesto / ev.total) * 100)}% del total` : 'Sin gastos todavía')
+              : e.pct === null ? 'Sin presupuesto' : e.estado === 'pasado' ? `Te pasaste ${fmt(e.exceso)}` : `${e.pct}% usado · quedan ${fmt(e.porEjecutar)}`
             const body = (
               <>
-                <span className="flex w-full items-center gap-3">
-                  <RowBody
-                    tile={<Tile>{p.emoji}</Tile>}
-                    name={c.nombre}
-                    badge={pasado ? <span className={BADGE_WARN}>Te pasaste</span> : null}
-                    help={c.presupuesto > 0 ? 'Presupuesto' : 'Sin presupuesto'}
-                  />
-                  <RowAmount className={TEXT_STRONG}>{fmt(c.presupuesto)}</RowAmount>
+                <span className="flex w-full items-baseline justify-between gap-3">
+                  <span className={`min-w-0 text-[15px] font-bold [overflow-wrap:anywhere] ${TEXT_STRONG}`}>{c.nombre}</span>
+                  <span className="flex-none"><span className={`font-outfit text-base font-extrabold ${TEXT_STRONG}`}>{fmt(e.gastado)}</span> <span className={`text-[13px] ${TEXT_MUTED}`}>/ {fmt(c.presupuesto)}</span></span>
                 </span>
-                {(c.presupuesto > 0 || c.gastado > 0) && (
-                  <span className="block w-full pl-[52px]">
-                    <AvanceBar presupuesto={c.presupuesto} gastado={c.gastado} fmt={fmt} />
-                  </span>
-                )}
+                <ProgressBar ratio={c.presupuesto > 0 ? e.gastado / c.presupuesto : e.gastado > 0 ? 1 : 0} color={color} className="w-full" />
+                <span className={`flex w-full items-center justify-between gap-3 text-[13px] ${TEXT_MUTED}`}>
+                  <span className={e.estado === 'pasado' && c.presupuesto > 0 ? 'font-semibold text-danger-text dark:text-[var(--zafi-error-text)]' : ''}>{ayuda}</span>
+                  <span className="flex flex-wrap justify-end gap-1.5">{meses.map((m) => <span key={m.mes} className={`rounded-full px-2 py-0.5 ${TILE_BG}`}>{mesCorto(m.mes)}</span>)}</span>
+                </span>
               </>
             )
-            return canWrite ? (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => setSheet({ kind: 'concepto', id: c.id, nombre: c.nombre, presupuesto: c.presupuesto ? String(c.presupuesto) : '' })}
-                className={`flex w-full flex-col gap-2.5 py-3 text-left transition duration-150 active:scale-[0.98] ${ROW_DIVIDER}`}
-              >
-                {body}
-              </button>
-            ) : (
-              <div key={c.id} className={`flex flex-col gap-2.5 py-3 ${ROW_DIVIDER}`}>{body}</div>
-            )
+            const cls = `flex w-full flex-col gap-2 py-3.5 text-left ${ROW_DIVIDER}`
+            return canEdit
+              ? <Link key={c.id} href={`${editarRubros}?r=${c.id}`} className={`${cls} transition duration-150 active:scale-[0.98]`}>{body}</Link>
+              : <div key={c.id} className={cls}>{body}</div>
           })}
-          {ev.conceptos.length === 0 && <p className={`py-3 text-sm ${TEXT_MUTED}`}>Agrega lo que piensas gastar, concepto por concepto.</p>}
-          {canWrite && ev.conceptos.length < MAX_CONCEPTOS && (
-            <AddRow label="Agregar concepto" onClick={() => setSheet({ kind: 'concepto', id: null, nombre: '', presupuesto: '' })} />
-          )}
+          {ev.rubros.length === 0 && <p className={`py-3 text-sm ${TEXT_MUTED}`}>Agrega lo que piensas gastar, rubro por rubro.</p>}
+          {canEdit && <AddRow label={ev.rubros.length ? 'Personalizar rubros y meses' : 'Agregar rubros'} onClick={() => router.push(editarRubros)} />}
         </ListCard>
 
-        <GroupTitle>Ahorrar para esto</GroupTitle>
+        {viene.length > 0 && (
+          <>
+            <GroupTitle>Esperado en los próximos meses</GroupTitle>
+            <ListCard>
+              {viene.map((m) => (
+                <div key={m.mes} className={`flex items-center gap-3 py-3 ${ROW_DIVIDER}`}>
+                  <span aria-hidden className={`flex h-11 w-11 flex-none flex-col items-center justify-center rounded-xl leading-tight ${TILE_BG}`}>
+                    <span className={`text-[13px] font-bold ${TEXT_STRONG}`}>{mesCorto(m.mes)}</span>
+                    {conAnio(m.mes) && <span className={`text-[11px] ${TEXT_MUTED}`}>{m.mes.slice(0, 4)}</span>}
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className={`truncate text-[15px] font-semibold ${TEXT_STRONG}`}><span className="sr-only">{longMonth(m.mes)}: </span>{m.rubros.slice(0, 3).map((x, i) => (i ? x.nombre.toLowerCase() : x.nombre)).join(', ')}</span>
+                    <span className={`text-[13px] ${TEXT_MUTED}`}>{m.rubros.length} {m.rubros.length === 1 ? 'rubro' : 'rubros'}</span>
+                  </span>
+                  <RowAmount>{fmt(m.monto)}</RowAmount>
+                </div>
+              ))}
+            </ListCard>
+          </>
+        )}
+
+        {canEdit && !ev.archivedAt && (
+          <button type="button" onClick={() => openAddSheet()} className={`mt-5 ${PRIMARY_BUTTON}`}>Registrar gasto del evento</button>
+        )}
+
+        {(goal || canEdit) && <><GroupTitle>Ahorrar para esto</GroupTitle>
         <ListCard>
           {goal ? (
             <Link href={`/metas/${goal.id}?from=plan`} className="flex flex-col gap-2 py-3">
@@ -253,43 +316,37 @@ export default function EventoPage() {
           ) : (
             <div className="flex flex-col gap-2 py-3">
               <p className={`text-[14px] leading-[1.45] ${TEXT_MUTED}`}>
-                {r.presupuesto > 0
-                  ? `Crea una meta de ${fmt(r.presupuesto)}${ev.fechaInicio && ev.fechaInicio > today ? ` para antes del evento: unos ${fmt(metaParaEvento({ tipo: ev.tipo, nombre: ev.nombre, fechaInicio: ev.fechaInicio }, r.presupuesto, today).monthlyContribution)} al mes` : ''}.`
+                {ev.total > 0
+                  ? `Crea una meta de ${fmt(ev.total)}${ev.fechaInicio && ev.fechaInicio > today ? ` para antes del evento: unos ${fmt(metaParaEvento({ tipo: ev.tipo, nombre: ev.nombre, fechaInicio: ev.fechaInicio }, ev.total, today).monthlyContribution)} al mes` : ''}.`
                   : 'Cuando anotes el presupuesto, puedes crear una meta para juntarlo.'}
               </p>
-              {canWrite && (
-                <button type="button" onClick={() => void ahorrar()} disabled={busy || r.presupuesto <= 0} className={`${PRIMARY_BUTTON} disabled:opacity-60`}>
-                  Ahorrar para esto
-                </button>
-              )}
+              <button type="button" onClick={() => void ahorrar()} disabled={busy || ev.total <= 0} className={`${PRIMARY_BUTTON} disabled:opacity-60`}>
+                Ahorrar para esto
+              </button>
             </div>
           )}
-        </ListCard>
+        </ListCard></>}
 
         <GroupTitle>Gastos del evento</GroupTitle>
         <ListCard>
           {txs.length === 0 ? (
             <p className={`py-3 text-sm leading-[1.45] ${TEXT_MUTED}`}>
-              Aún no hay gastos. Al agregar un gasto, toca “Evento” y elige este evento y su concepto. También puedes asignarlo desde el detalle del movimiento.
+              Aún no hay gastos. Al agregar un gasto, toca “Evento” y elige este evento y su rubro. También puedes asignarlo desde el detalle del movimiento.
             </p>
           ) : txs.map((t) => (
             <div key={t.id} className={`flex items-center gap-3 py-3 ${ROW_DIVIDER}`}>
               <RowBody
                 tile={<Tile>🧾</Tile>}
                 name={t.description || 'Gasto'}
-                help={`${nombreConcepto.get(t.evento_concepto_id) ?? ''} · ${textoFechas(t.date, null, today)}`}
+                help={`${nombreRubro.get(t.evento_concepto_id) ?? ''} · ${textoFechas(t.date, null, today)}`}
               />
               <RowAmount>{fmt(t.amount)}</RowAmount>
             </div>
           ))}
         </ListCard>
-        {r.sinPresupuesto > 0 && (
-          <p className={`mx-1 mt-2 text-[13px] ${TEXT_MUTED}`}>{fmt(r.sinPresupuesto)} son de conceptos sin presupuesto.</p>
-        )}
-
         {canWrite && (
           <div className="mt-6 flex flex-col gap-1">
-            <button type="button" onClick={() => setSheet({ kind: 'evento' })} className={`h-11 text-[15px] font-semibold ${LINK_TEXT}`}>Editar nombre y fechas</button>
+            {canEdit && <button type="button" onClick={() => setSheet({ kind: 'evento' })} className={`h-11 text-[15px] font-semibold ${LINK_TEXT}`}>Editar datos del evento</button>}
             <button type="button" onClick={() => void archivar(!ev.archivedAt)} disabled={busy} className={`h-11 text-[15px] font-semibold ${LINK_TEXT}`}>
               {ev.archivedAt ? 'Volver a activarlo' : 'Terminar evento'}
             </button>
@@ -298,17 +355,13 @@ export default function EventoPage() {
         )}
       </div>
 
-      <BottomSheet themed open={!!sheet} onClose={() => setSheet(null)} label={sheet?.kind === 'concepto' ? 'Concepto' : sheet?.kind === 'evento' ? 'Editar evento' : 'Eliminar evento'}>
-        {sheet?.kind === 'concepto' && (
-          <ConceptoForm key={sheet.id ?? 'nuevo'} sheet={sheet} busy={busy} emoji={p.emoji}
-            onSave={(s) => void guardarConcepto(s)} onDelete={sheet.id ? () => void quitarConcepto(sheet.id!) : undefined} />
-        )}
+      <BottomSheet themed open={!!sheet} onClose={() => setSheet(null)} label={sheet?.kind === 'evento' ? 'Editar evento' : 'Eliminar evento'}>
         {sheet?.kind === 'evento' && (
-          <EventoForm ev={ev} busy={busy} emoji={p.emoji} onSave={(n, i, f) => void guardarEvento(n, i, f)} />
+          <EventoForm ev={ev} busy={busy} emoji={p.emoji} familiar={plan?.plan === 'family'} onSave={(f) => void guardarEvento(f)} />
         )}
         {sheet?.kind === 'eliminar' && (
           <div className="flex flex-col gap-3 px-5 pb-[calc(24px+env(safe-area-inset-bottom))] pt-2">
-            <SheetHeader emoji="🗑️" title={`¿Eliminar ${ev.nombre}?`} subtitle="Se borran el evento y sus conceptos. Los gastos siguen en Movimientos, sin evento." />
+            <SheetHeader emoji="🗑️" title={`¿Eliminar ${ev.nombre}?`} subtitle="Se borran el evento y sus rubros. Los gastos siguen en Movimientos, sin evento." />
             <button type="button" onClick={() => void eliminar()} disabled={busy} className="h-[50px] rounded-full bg-danger text-[15px] font-bold text-white">Sí, eliminar</button>
             <button type="button" onClick={() => setSheet(null)} className={`h-11 text-[15px] font-semibold ${LINK_TEXT}`}>Cancelar</button>
           </div>
@@ -320,63 +373,55 @@ export default function EventoPage() {
   )
 }
 
-function ConceptoForm({ sheet, busy, emoji, onSave, onDelete }: {
-  sheet: Extract<Sheet, { kind: 'concepto' }>
-  busy: boolean
-  emoji: string
-  onSave: (s: Extract<Sheet, { kind: 'concepto' }>) => void
-  onDelete?: () => void
-}) {
-  const [nombre, setNombre] = useState(sheet.nombre)
-  const [presupuesto, setPresupuesto] = useState(sheet.presupuesto)
-  return (
-    <div className="flex flex-col gap-4 px-5 pb-[calc(24px+env(safe-area-inset-bottom))] pt-2">
-      <SheetHeader emoji={emoji} title={sheet.id ? 'Editar concepto' : 'Nuevo concepto'} />
-      <div className="flex flex-col gap-1.5">
-        <FieldLabel htmlFor="concepto-nombre">Concepto</FieldLabel>
-        <input id="concepto-nombre" value={nombre} onChange={(e) => setNombre(e.target.value)} placeholder="Ej: Piñata, Gasolina" className={INPUT_48} />
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <FieldLabel htmlFor="concepto-monto">Presupuesto</FieldLabel>
-        <input id="concepto-monto" inputMode="decimal" value={presupuesto} onChange={(e) => setPresupuesto(e.target.value)} placeholder="Q 0.00" className={INPUT_48} />
-      </div>
-      <button type="button" onClick={() => onSave({ ...sheet, nombre, presupuesto })} disabled={busy} className={PRIMARY_BUTTON}>
-        {busy ? 'Guardando…' : 'Guardar'}
-      </button>
-      {onDelete && <button type="button" onClick={onDelete} disabled={busy} className={DANGER_TEXT_BUTTON}>Quitar concepto</button>}
-    </div>
-  )
+interface DatosEvento {
+  nombre: string
+  inicio: string
+  fin: string
+  personas: string
+  sumarAlPlan: boolean
+  avisar80: boolean
+  familiaAsocia: boolean
 }
 
-function EventoForm({ ev, busy, emoji, onSave }: {
+function EventoForm({ ev, busy, emoji, familiar, onSave }: {
   ev: Evento
   busy: boolean
   emoji: string
-  onSave: (nombre: string, inicio: string, fin: string) => void
+  familiar: boolean
+  onSave: (f: DatosEvento) => void
 }) {
-  const [nombre, setNombre] = useState(ev.nombre)
-  const [inicio, setInicio] = useState(ev.fechaInicio ?? '')
-  const [fin, setFin] = useState(ev.fechaFin ?? '')
+  const [f, setF] = useState<DatosEvento>({
+    nombre: ev.nombre, inicio: ev.fechaInicio ?? '', fin: ev.fechaFin ?? '', personas: ev.personas ? String(ev.personas) : '',
+    sumarAlPlan: ev.sumarAlPlan, avisar80: ev.avisar80, familiaAsocia: ev.familiaAsocia,
+  })
+  const set = <K extends keyof DatosEvento>(k: K, v: DatosEvento[K]) => setF((x) => ({ ...x, [k]: v }))
   return (
-    <div className="flex flex-col gap-4 px-5 pb-[calc(24px+env(safe-area-inset-bottom))] pt-2">
-      <SheetHeader emoji={emoji} title="Editar evento" />
+    <div className="flex flex-col gap-4 overflow-y-auto px-5 pb-[calc(24px+env(safe-area-inset-bottom))] pt-2 [&>*]:shrink-0">
+      <SheetHeader emoji={emoji} title="Datos del evento" />
       <div className="flex flex-col gap-1.5">
         <FieldLabel htmlFor="ev-nombre">Nombre</FieldLabel>
-        <input id="ev-nombre" value={nombre} onChange={(e) => setNombre(e.target.value)} className={INPUT_48} />
+        <input id="ev-nombre" value={f.nombre} maxLength={MAX_NOMBRE} onChange={(e) => set('nombre', e.target.value)} className={INPUT_48} />
       </div>
       <div className="flex gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <FieldLabel htmlFor="ev-inicio">Fecha</FieldLabel>
-          <input id="ev-inicio" type="date" value={inicio} onChange={(e) => setInicio(e.target.value)} className={`${INPUT_48} ${TILE_BG}`} />
+          <input id="ev-inicio" type="date" value={f.inicio} onChange={(e) => set('inicio', e.target.value)} className={INPUT_48} />
         </div>
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <FieldLabel htmlFor="ev-fin">Hasta</FieldLabel>
-          <input id="ev-fin" type="date" value={fin} min={inicio || undefined} onChange={(e) => setFin(e.target.value)} className={`${INPUT_48} ${TILE_BG}`} />
+          <input id="ev-fin" type="date" value={f.fin} min={f.inicio || undefined} onChange={(e) => set('fin', e.target.value)} className={INPUT_48} />
         </div>
       </div>
-      <button type="button" onClick={() => onSave(nombre, inicio, fin)} disabled={busy} className={PRIMARY_BUTTON}>
-        {busy ? 'Guardando…' : 'Guardar'}
-      </button>
+      <div className="flex flex-col gap-1.5">
+        <FieldLabel htmlFor="ev-personas">Personas</FieldLabel>
+        <input id="ev-personas" inputMode="numeric" value={f.personas} onChange={(e) => set('personas', e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="Opcional" className={INPUT_48} />
+      </div>
+      <div>
+        <SwitchRow label="Sumar este evento a mi plan mensual" help="Cada mes se agrega lo esperado de este evento" checked={f.sumarAlPlan} onChange={(v) => set('sumarAlPlan', v)} />
+        <SwitchRow label="Avisarme si un rubro se acerca a su tope" help="Al llegar a 80% del rubro" checked={f.avisar80} onChange={(v) => set('avisar80', v)} />
+        <SwitchRow label="Que mi familia pueda asociar gastos" help={familiar ? 'Todos en el hogar pueden asignar gastos a este evento' : 'Solo plan Premium Familiar'} checked={f.familiaAsocia} onChange={(v) => set('familiaAsocia', v)} disabled={!familiar} />
+      </div>
+      <button type="button" onClick={() => onSave(f)} disabled={busy} className={PRIMARY_BUTTON}>{busy ? 'Guardando…' : 'Guardar'}</button>
     </div>
   )
 }

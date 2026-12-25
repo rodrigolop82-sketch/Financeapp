@@ -1,46 +1,13 @@
 // Eventos: presupuesto para una ocasión (cumpleaños, graduación, vacación,
-// boda o algo desde cero). Puro, para vitest: plantillas, totales, acceso
-// Premium y la meta de "Ahorrar para esto". Tablas: migración 20261105.
+// boda o algo desde cero). Puro, para vitest: validación, totales,
+// acceso Premium y la meta de "Ahorrar para esto". Las plantillas, los rubros
+// por mes y las vistas viven en lib/eventos/. Tablas: 20261105 y 20261108.
 
-export type EventoTipo = 'cumpleanos' | 'graduacion' | 'vacacion' | 'boda' | 'otro'
+import { esTipoEvento, plantillaDe, type EventoTipo, type NuevoRubro } from './eventos/plantillas'
+import { AVISO_RUBRO_PCT } from './eventos/rubros'
 
-export interface Plantilla {
-  tipo: EventoTipo
-  emoji: string
-  label: string
-  /** Nombre que se sugiere al crear (vacío en "En blanco"). */
-  nombre: string
-  /** Conceptos sugeridos para anotar valores (se pueden quitar o agregar más). */
-  conceptos: string[]
-}
-
-export const PLANTILLAS: Plantilla[] = [
-  {
-    tipo: 'cumpleanos', emoji: '🎂', label: 'Cumpleaños', nombre: 'Cumpleaños',
-    conceptos: ['Lugar', 'Comida', 'Pastel', 'Bebidas', 'Decoración', 'Invitaciones', 'Música o entretenimiento', 'Recuerdos', 'Regalo'],
-  },
-  {
-    tipo: 'graduacion', emoji: '🎓', label: 'Graduación', nombre: 'Graduación',
-    conceptos: ['Derechos de graduación', 'Toga y birrete', 'Fotos', 'Vestuario', 'Lugar de la celebración', 'Comida y bebidas', 'Invitaciones', 'Transporte', 'Regalo'],
-  },
-  {
-    tipo: 'vacacion', emoji: '🏖️', label: 'Vacación', nombre: 'Vacación',
-    conceptos: ['Transporte (vuelos, bus o gasolina)', 'Hospedaje', 'Comida', 'Tours y actividades', 'Transporte local', 'Seguro de viaje', 'Compras y recuerdos', 'Imprevistos'],
-  },
-  {
-    tipo: 'boda', emoji: '💍', label: 'Boda', nombre: 'Boda',
-    conceptos: ['Salón', 'Banquete', 'Bebidas', 'Pastel', 'Vestido y traje', 'Fotografía y video', 'Música', 'Flores y decoración', 'Invitaciones', 'Anillos', 'Ceremonia', 'Luna de miel', 'Imprevistos'],
-  },
-  { tipo: 'otro', emoji: '✏️', label: 'En blanco', nombre: '', conceptos: [] },
-]
-
-export function plantillaDe(tipo: EventoTipo | string | null | undefined): Plantilla {
-  return PLANTILLAS.find((p) => p.tipo === tipo) ?? PLANTILLAS[PLANTILLAS.length - 1]
-}
-
-export function esTipoEvento(v: unknown): v is EventoTipo {
-  return typeof v === 'string' && PLANTILLAS.some((p) => p.tipo === v)
-}
+export { PLANTILLAS, esTipoEvento, plantillaDe } from './eventos/plantillas'
+export type { EventoTipo, NuevoRubro, Plantilla } from './eventos/plantillas'
 
 /**
  * Eventos es de Premium (y de la prueba): solo Premium crea o reactiva
@@ -54,17 +21,17 @@ export const MAX_NOMBRE = 80
 export const MAX_CONCEPTOS = 40
 export const MAX_MONTO = 100_000_000
 
-export interface ConceptoInput {
-  nombre: string
-  presupuesto: number
-}
-
 export interface NuevoEvento {
   tipo: EventoTipo
   nombre: string
   fechaInicio: string | null
-  fechaFin: string | null
-  conceptos: ConceptoInput[]
+  personas: number | null
+  total: number
+  borrador: boolean
+  sumarAlPlan: boolean
+  avisar80: boolean
+  familiaAsocia: boolean
+  rubros: NuevoRubro[]
 }
 
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -87,29 +54,69 @@ export function montoConcepto(v: unknown): number | null {
   return Math.round(n * 100) / 100
 }
 
-/** Valida lo que manda la hoja de "Nuevo evento". */
+/** Personas escritas: entero de 1 a 100,000; null vacío; undefined si no es válido. */
+export function personasEvento(v: unknown): number | null | undefined {
+  if (v === undefined || v === null || v === '') return null
+  const n = Number(v)
+  return Number.isInteger(n) && n >= 1 && n <= 100_000 ? n : undefined
+}
+
+const MES_RE = /^\d{4}-(0[1-9]|1[0-2])$/
+const centavos = (n: number) => Math.round(n * 100)
+
+/**
+ * Valida lo que manda "Configura tu evento". Un borrador solo necesita nombre;
+ * para crear el evento hacen falta fecha y presupuesto.
+ */
 export function parseNuevoEvento(body: unknown): { ok: true; value: NuevoEvento } | { ok: false; error: string } {
   if (!body || typeof body !== 'object') return { ok: false, error: 'Datos inválidos' }
   const b = body as Record<string, unknown>
   if (!esTipoEvento(b.tipo)) return { ok: false, error: 'Elige un tipo de evento' }
   const nombre = limpiar(b.nombre, MAX_NOMBRE)
   if (!nombre) return { ok: false, error: 'Ponle nombre al evento' }
+  const borrador = b.borrador === true
   const fechaInicio = fecha(b.fechaInicio)
-  const fechaFin = fecha(b.fechaFin)
-  if (fechaInicio === undefined || fechaFin === undefined) return { ok: false, error: 'Revisa las fechas' }
-  if (fechaInicio && fechaFin && fechaFin < fechaInicio) return { ok: false, error: 'La fecha final es antes de la inicial' }
-  const raw = Array.isArray(b.conceptos) ? b.conceptos : []
-  if (raw.length > MAX_CONCEPTOS) return { ok: false, error: `Hasta ${MAX_CONCEPTOS} conceptos por evento` }
-  const conceptos: ConceptoInput[] = []
+  if (fechaInicio === undefined) return { ok: false, error: 'Revisa la fecha' }
+  const personas = personasEvento(b.personas)
+  if (personas === undefined) return { ok: false, error: 'Revisa cuántas personas son' }
+  const total = montoConcepto(b.total)
+  if (total === null) return { ok: false, error: 'Revisa el presupuesto total' }
+  if (!borrador && !fechaInicio) return { ok: false, error: 'Elige la fecha del evento' }
+  if (!borrador && total <= 0) return { ok: false, error: 'Escribe el presupuesto total' }
+
+  const raw = Array.isArray(b.rubros) ? b.rubros : []
+  if (raw.length > MAX_CONCEPTOS) return { ok: false, error: `Hasta ${MAX_CONCEPTOS} rubros por evento` }
+  const rubros: NuevoRubro[] = []
   for (const c of raw) {
     const r = (c ?? {}) as Record<string, unknown>
     const n = limpiar(r.nombre, MAX_NOMBRE)
-    const monto = montoConcepto(r.presupuesto)
-    if (monto === null) return { ok: false, error: `Revisa el monto de ${n || 'un concepto'}` }
     if (!n) continue
-    conceptos.push({ nombre: n, presupuesto: monto })
+    const presupuesto = montoConcepto(r.presupuesto)
+    if (presupuesto === null) return { ok: false, error: `Revisa el monto de ${n}` }
+    const meses: NuevoRubro['meses'] = []
+    for (const m of Array.isArray(r.meses) ? r.meses : []) {
+      const mes = (m as { mes?: unknown })?.mes
+      const monto = montoConcepto((m as { monto?: unknown })?.monto)
+      if (typeof mes !== 'string' || !MES_RE.test(mes) || monto === null || meses.some((x) => x.mes === mes)) {
+        return { ok: false, error: `Revisa los meses de ${n}` }
+      }
+      meses.push({ mes, monto })
+    }
+    if (meses.length > 0 && meses.reduce((s, m) => s + centavos(m.monto), 0) !== centavos(presupuesto)) {
+      return { ok: false, error: `Los meses de ${n} no suman su monto` }
+    }
+    rubros.push({ nombre: n, presupuesto, imprevistos: r.imprevistos === true && !rubros.some((x) => x.imprevistos), meses })
   }
-  return { ok: true, value: { tipo: b.tipo, nombre, fechaInicio, fechaFin, conceptos } }
+  if (rubros.reduce((s, r) => s + centavos(r.presupuesto), 0) > centavos(total)) {
+    return { ok: false, error: 'Los rubros pasan del presupuesto total' }
+  }
+  return {
+    ok: true,
+    value: {
+      tipo: b.tipo, nombre, fechaInicio, personas, total, borrador,
+      sumarAlPlan: b.sumarAlPlan !== false, avisar80: b.avisar80 !== false, familiaAsocia: b.familiaAsocia !== false, rubros,
+    },
+  }
 }
 
 export interface ConceptoResumen {
@@ -220,8 +227,8 @@ export interface Avance {
   barra: { dentro: number; exceso: number }
 }
 
-/** A partir del 90 % del presupuesto se avisa que ya casi se acaba. */
-export const CASI_PCT = 90
+/** Desde este % se avisa que ya casi se acaba (el mismo de los avisos del rubro). */
+export const CASI_PCT = AVISO_RUBRO_PCT
 
 /**
  * Ejecución real contra el presupuesto, para la barra de avance. Si se pasó,
