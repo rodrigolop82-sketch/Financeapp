@@ -129,6 +129,11 @@ export interface PlanSummary {
   variable: number;
 }
 
+/** Plan de una categoría en un mes: el que se guardó al cerrarlo; sin esa foto, el de hoy. */
+export function planDelMes(c: PlanCategory, subs: PlanSubItem[], snapshots: Record<string, number>): number {
+  return c.id in snapshots ? snapshots[c.id] : round2(categoryPlan(c, subs));
+}
+
 export function planSummary(categories: PlanCategory[], subs: PlanSubItem[], incomes: PlanIncome[]): PlanSummary {
   const income = round2(incomes.reduce((a, e) => a + incomeMonthly(e), 0));
   const leaves = planLeaves(categories, subs);

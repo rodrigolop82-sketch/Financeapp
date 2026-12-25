@@ -9,6 +9,7 @@ import Link from 'next/link'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { AppShell } from '@/components/layout/AppShell'
 import {
+  Chevron,
   DANGER_TEXT_BUTTON, ErrorBox, FieldLabel, GroupTitle, HERO, HERO_MUTED, HERO_STYLE, INPUT_48, LINK_TEXT, ListCard,
   PageHeader, PillButton, ROW_DIVIDER, RowBody, SheetHeader, Tile,
 } from '@/components/layout/Pantalla'
@@ -313,19 +314,25 @@ export default function EventoPage() {
           <>
             <GroupTitle>Esperado en los próximos meses</GroupTitle>
             <ListCard>
-              {viene.map((m) => (
-                <div key={m.mes} className={`flex items-center gap-3 py-3 ${ROW_DIVIDER}`}>
-                  <span aria-hidden className={`flex h-11 w-11 flex-none flex-col items-center justify-center rounded-xl leading-tight ${TILE_BG}`}>
-                    <span className={`text-[13px] font-bold ${TEXT_STRONG}`}>{mesCorto(m.mes)}</span>
-                    {conAnio(m.mes) && <span className={`text-[11px] ${TEXT_MUTED}`}>{m.mes.slice(0, 4)}</span>}
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className={`truncate text-[15px] font-semibold ${TEXT_STRONG}`}><span className="sr-only">{longMonth(m.mes)}: </span>{m.rubros.slice(0, 3).map((x, i) => (i ? x.nombre.toLowerCase() : x.nombre)).join(', ')}</span>
-                    <span className={`text-[13px] ${TEXT_MUTED}`}>{m.rubros.length} {m.rubros.length === 1 ? 'rubro' : 'rubros'}</span>
-                  </span>
-                  <RowAmount>{fmt(m.monto)}</RowAmount>
-                </div>
-              ))}
+              {viene.map((m) => {
+                const fila = (
+                  <>
+                    <span aria-hidden className={`flex h-11 w-11 flex-none flex-col items-center justify-center rounded-xl leading-tight ${TILE_BG}`}>
+                      <span className={`text-[13px] font-bold ${TEXT_STRONG}`}>{mesCorto(m.mes)}</span>
+                      {conAnio(m.mes) && <span className={`text-[11px] ${TEXT_MUTED}`}>{m.mes.slice(0, 4)}</span>}
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className={`truncate text-[15px] font-semibold ${TEXT_STRONG}`}><span className="sr-only">{longMonth(m.mes)}: </span>{m.rubros.slice(0, 3).map((x, i) => (i ? x.nombre.toLowerCase() : x.nombre)).join(', ')}</span>
+                      <span className={`text-[13px] ${TEXT_MUTED}`}>{m.rubros.length} {m.rubros.length === 1 ? 'rubro' : 'rubros'}</span>
+                    </span>
+                    <RowAmount>{fmt(m.monto)}</RowAmount>
+                  </>
+                )
+                const clase = `flex items-center gap-3 py-3 ${ROW_DIVIDER}`
+                return ev.sumarAlPlan
+                  ? <Link key={m.mes} href={`/plan/mensual?mes=${m.mes}`} className={clase}>{fila}<Chevron /></Link>
+                  : <div key={m.mes} className={clase}>{fila}</div>
+              })}
             </ListCard>
           </>
         )}
