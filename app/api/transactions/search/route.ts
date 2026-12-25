@@ -10,6 +10,8 @@ interface MonthTotal {
   sum_income: number;
 }
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 export async function POST(req: NextRequest) {
   const supabase = createServerSupabaseClient();
   const { data: { user } } = await supabase.auth.getUser();
@@ -32,11 +34,15 @@ export async function POST(req: NextRequest) {
     cursorId,
     paidBy,
     scope,
+    vista,
+    eventoId,
   } = body;
   // Filtros del hogar (solo se mandan si vienen: sin la migración, la función no los conoce).
   const household = {
     ...(typeof paidBy === 'string' && paidBy ? { p_paid_by: paidBy } : {}),
     ...(scope === 'personal' || scope === 'shared' ? { p_scope: scope } : {}),
+    ...(vista === 'normal' || vista === 'eventos' ? { p_vista: vista } : {}),
+    ...(vista === 'eventos' && typeof eventoId === 'string' && UUID.test(eventoId) ? { p_evento_id: eventoId } : {}),
   };
 
   if (query && typeof query === 'string' && query.trim().length > 0 && query.trim().length < 2) {
@@ -144,14 +150,14 @@ export async function POST(req: NextRequest) {
   let enriched = (rows ?? []) as { id: string }[];
   if (enriched.length > 0) {
     const ids = enriched.map((r) => r.id);
-    let extra: { data: unknown[] | null; error: unknown } = await supabase.from('transactions').select('id, budget_sub_item_id, paid_by, scope').in('id', ids);
+    let extra: { data: unknown[] | null; error: unknown } = await supabase.from('transactions').select('id, budget_sub_item_id, paid_by, scope, evento_concepto_id').in('id', ids);
     if (extra.error) extra = await supabase.from('transactions').select('id, budget_sub_item_id').in('id', ids);
     if (!extra.error && extra.data) {
-      type Extra = { id: string; budget_sub_item_id: string | null; paid_by?: string | null; scope?: string };
+      type Extra = { id: string; budget_sub_item_id: string | null; paid_by?: string | null; scope?: string; evento_concepto_id?: string | null };
       const byId = new Map((extra.data as Extra[]).map((t) => [t.id, t]));
       enriched = enriched.map((r) => {
         const e = byId.get(r.id);
-        return { ...r, budget_sub_item_id: e?.budget_sub_item_id ?? null, paid_by: e?.paid_by ?? null, scope: e?.scope ?? 'shared' };
+        return { ...r, budget_sub_item_id: e?.budget_sub_item_id ?? null, paid_by: e?.paid_by ?? null, scope: e?.scope ?? 'shared', evento_concepto_id: e?.evento_concepto_id ?? null };
       });
     }
   }

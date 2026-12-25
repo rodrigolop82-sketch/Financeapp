@@ -13,10 +13,11 @@ const MIN_LABEL_PCT = 9;
 const LLAVE_MIN_PCT = 22;
 
 const BLUE_TEXT = 'text-electric-dark dark:text-electric-soft';
-const DOT: Record<TipoKey, string> = { needs: NAVY_BG, wants: 'bg-electric-pale', savings: 'bg-success-dark' };
+const DOT: Record<TipoKey, string> = { needs: NAVY_BG, wants: 'bg-electric-pale', eventos: 'bg-electric', savings: 'bg-success-dark' };
 const SEGMENT: Record<TipoKey, string> = {
   needs: `${NAVY_BG} text-white`,
   wants: 'bg-electric-pale text-ink-900',
+  eventos: 'bg-electric text-white',
   savings: 'bg-success-dark text-white',
 };
 
@@ -88,7 +89,7 @@ function BarraPresupuesto({ gastado, presupuesto, pasaste, claseRelleno }: { gas
   );
 }
 
-function FilaCategoria({ fila, month, enlace, fmt }: { fila: CategoriaFila; month: string; enlace: boolean; fmt: Fmt }) {
+function FilaCategoria({ fila, href, fmt }: { fila: CategoriaFila; href: string | null; fmt: Fmt }) {
   const pasaste = fila.estado === 'over';
   const contenido = (
     <div className="flex min-w-0 flex-1 flex-col gap-[7px] py-3">
@@ -110,9 +111,9 @@ function FilaCategoria({ fila, month, enlace, fmt }: { fila: CategoriaFila; mont
       {fila.presupuesto === null && <span className={`text-[12.5px] ${TEXT_MUTED}`}>Sin presupuesto</span>}
     </div>
   );
-  if (!enlace || !fila.id) return <div className={`flex items-center border-t ${DIVIDER}`}>{contenido}</div>;
+  if (!href) return <div className={`flex items-center border-t ${DIVIDER}`}>{contenido}</div>;
   return (
-    <Link href={`/resumen/categoria/${fila.id}?mes=${month}`} className={`flex min-h-[44px] items-center gap-2 border-t ${DIVIDER}`}>
+    <Link href={href} className={`flex min-h-[44px] items-center gap-2 border-t ${DIVIDER}`}>
       {contenido}
       <span aria-hidden className={`flex-none text-sm font-bold ${TEXT_FAINT}`}>›</span>
     </Link>
@@ -122,6 +123,8 @@ function FilaCategoria({ fila, month, enlace, fmt }: { fila: CategoriaFila; mont
 function Detalle({ tipo, month, fmt, onClose }: { tipo: TipoDetalle; month: string; fmt: Fmt; onClose: () => void }) {
   const resumen = resumenTipo(tipo, fmt);
   const esAhorro = tipo.key === 'savings';
+  const esEventos = tipo.key === 'eventos';
+  const hrefDe = (id: string | null) => (!id || esAhorro ? null : esEventos ? `/eventos/${id}` : `/resumen/categoria/${id}?mes=${month}`);
   return (
     <section aria-label={`Detalle de ${tipo.label}`} className={`mt-3 flex flex-col gap-3.5 px-4 py-[18px] ${CARD_LG}`}>
       <div className="flex items-start justify-between gap-2.5">
@@ -134,7 +137,7 @@ function Detalle({ tipo, month, fmt, onClose }: { tipo: TipoDetalle; month: stri
             </>
           )}
           {!resumen && esAhorro && <span className={`text-[12.5px] ${TEXT_MUTED}`}>Apartaste {fmt(tipo.monto)}. Registra tus ingresos para ver tu meta.</span>}
-          {!resumen && !esAhorro && <span className={`text-[12.5px] ${TEXT_MUTED}`}>Gastaste {fmt(tipo.monto)}. Aún no tienes presupuesto para estas categorías.</span>}
+          {!resumen && !esAhorro && <span className={`text-[12.5px] ${TEXT_MUTED}`}>Gastaste {fmt(tipo.monto)}. {esEventos ? 'No esperabas gastos de eventos este mes.' : 'Aún no tienes presupuesto para estas categorías.'}</span>}
         </div>
         <button
           type="button"
@@ -156,11 +159,11 @@ function Detalle({ tipo, month, fmt, onClose }: { tipo: TipoDetalle; month: stri
       <div className="flex flex-col">
         {tipo.categorias.length === 0 && <span className={`text-sm ${TEXT_MUTED}`}>Sin movimientos en este tipo.</span>}
         {tipo.categorias.map((f) => (
-          <FilaCategoria key={f.id ?? f.nombre} fila={esAhorro ? { ...f, presupuesto: null, diff: null } : f} month={month} enlace={!esAhorro} fmt={fmt} />
+          <FilaCategoria key={f.id ?? f.nombre} fila={esAhorro ? { ...f, presupuesto: null, diff: null } : f} href={hrefDe(f.id)} fmt={fmt} />
         ))}
       </div>
       {!esAhorro && tipo.presupuesto !== null && (
-        <span className={`text-[12px] ${TEXT_MUTED}`}>La marca es tu presupuesto del mes. Toca una categoría para ver su detalle.</span>
+        <span className={`text-[12px] ${TEXT_MUTED}`}>{esEventos ? 'La marca es lo que esperabas gastar este mes. Toca un evento para ver su detalle.' : 'La marca es tu presupuesto del mes. Toca una categoría para ver su detalle.'}</span>
       )}
     </section>
   );
@@ -171,7 +174,7 @@ function Detalle({ tipo, month, fmt, onClose }: { tipo: TipoDetalle; month: stri
  * ingresos y presupuesto, barra apilada Lo básico / Gustos / Ahorro y, al
  * tocar un tipo, sus categorías contra el presupuesto.
  */
-export function EnQueSeFue({ month, data, fmt }: { month: string; data: Resultado; fmt: Fmt }) {
+export function EnQueSeFue({ month, data, sinEventos = false, fmt }: { month: string; data: Resultado; sinEventos?: boolean; fmt: Fmt }) {
   const [sel, setSel] = useState<TipoKey | null>('needs');
   const mes = longMonth(month);
   const tonoClase = data.tono ? TONO_CLASS[data.tono] : TEXT_MUTED;
@@ -179,8 +182,9 @@ export function EnQueSeFue({ month, data, fmt }: { month: string; data: Resultad
   const descripcion = `Salidas del mes: ${data.tipos.map((t) => `${t.label} ${t.pct}%`).join(', ')}`;
 
   // Llave "Gasto / Ahorro" sobre la barra; solo si las dos etiquetas caben.
-  const gastoPct = data.tipos[0].pct + data.tipos[1].pct;
-  const ahorroPct = data.tipos[2].pct;
+  const ahorroPct = data.tipos.find((t) => t.key === 'savings')!.pct;
+  const gastoPct = data.tipos.reduce((s, t) => s + t.pct, 0) - ahorroPct;
+  const conEventos = data.tipos.some((t) => t.key === 'eventos');
   const llave = gastoPct >= LLAVE_MIN_PCT && ahorroPct >= LLAVE_MIN_PCT ? { gastoPct, ahorroPct } : null;
 
   const vsIng = data.vsIngresos;
@@ -193,7 +197,7 @@ export function EnQueSeFue({ month, data, fmt }: { month: string; data: Resultad
           <h2 className={`text-[15px] font-bold ${TEXT_STRONG}`}>¿En qué se fue {mes}?</h2>
           <div className="flex items-end justify-between gap-3">
             <div className="flex min-w-0 flex-col">
-              <span className={`text-[13px] ${TEXT_MUTED}`}>Salidas del mes</span>
+              <span className={`text-[13px] ${TEXT_MUTED}`}>{sinEventos ? 'Salidas sin eventos' : 'Salidas del mes'}</span>
               <span className={`font-outfit text-[32px] font-extrabold leading-[1.15] tracking-[-0.02em] ${TEXT_STRONG}`}>{fmt(data.salidas)}</span>
             </div>
             <div className="flex flex-none flex-col items-end gap-[5px] pb-[5px]">
@@ -210,15 +214,15 @@ export function EnQueSeFue({ month, data, fmt }: { month: string; data: Resultad
               {vsPres && (
                 <Dato
                   valor={textoVariacion(vsPres, fmt)}
-                  etiqueta="básico y gustos vs plan"
+                  etiqueta={conEventos ? 'gasto vs plan' : 'básico y gustos vs plan'}
                   clase={tonoClase}
-                  aria={`Gastaste ${fmt(Math.abs(vsPres.diff))}, ${Math.abs(vsPres.pct)} por ciento ${vsPres.diff > 0 ? 'más que' : 'menos que'} tu plan de básico y gustos`}
+                  aria={`Gastaste ${fmt(Math.abs(vsPres.diff))}, ${Math.abs(vsPres.pct)} por ciento ${vsPres.diff > 0 ? 'más que' : 'menos que'} tu plan${conEventos ? ' del mes' : ' de básico y gustos'}`}
                 />
               )}
             </div>
           </div>
           <span className={`text-[13px] leading-[1.4] ${TEXT_MUTED}`}>
-            Gastaste {fmt(data.gastaste)} en lo básico y gustos, y apartaste {fmt(data.apartaste)} (no cuenta como gasto).
+            Gastaste {fmt(data.gastaste)} en lo básico{conEventos ? ', gustos y eventos' : ' y gustos'}, y apartaste {fmt(data.apartaste)} (no cuenta como gasto).
           </span>
           {data.mensaje && <span className={`text-[13px] font-semibold leading-[1.4] ${tonoClase}`}>{data.mensaje}</span>}
         </div>

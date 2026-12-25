@@ -31,6 +31,9 @@ import { SaludBlock } from '@/components/resumen/SaludBlock';
 import { EnQueSeFue } from '@/components/resumen/EnQueSeFue';
 import { enQueSeFue } from '@/lib/en-que-se-fue';
 import { DetalleDesplegable, DetalleLink, VerDetalle } from '@/components/resumen/VerDetalle';
+import { EventosDelMesLista, GastoDeVista, SelectorVista } from '@/components/eventos/SelectorVista';
+import { eventosDelMes } from '@/lib/eventos/mes';
+import { presupuestoDeVista, totalesDeVista, type Vista } from '@/lib/eventos/vista';
 import { dailySpend } from '@/lib/resumen/daily-spend';
 import { localToday } from '@/lib/dates';
 import type { BudgetSubItem } from '@/types';
@@ -71,9 +74,24 @@ function ComoTeFue() {
 
   const caps = useMemo(() => ({ ...(data?.caps ?? DEFAULT_CAPS), ...capsOverride }), [data, capsOverride]);
   const a = useMemo(() => (data ? analyzeMonth(data, month, caps, fmt) : null), [data, month, caps, fmt]);
-  const enQue = useMemo(() => (data && a
-    ? enQueSeFue({ month, totals: a.current, txs: data.txs, categories: data.categories, planOf: a.planOf, intereses: data.intereses, fmt })
-    : null), [data, a, month, fmt]);
+  // Todo · Normal · Eventos: solo cambia lo que se ve; ahorro y puntaje usan el total.
+  const [vistaElegida, setVistaElegida] = useState<Vista>('todo');
+  const [eventoElegido, setEventoElegido] = useState<string | null>(null);
+  const deEventos = useMemo(() => (data
+    ? eventosDelMes({ txs: data.txs, mes: month, mesActual: current, categories: data.categories, intereses: data.intereses, eventos: data.eventos, fotos: data.fotosEventos })
+    : null), [data, month, current]);
+  const vista: Vista = deEventos?.mostrar ? vistaElegida : 'todo';
+  const evento = deEventos?.eventos.find((e) => e.id === eventoElegido) ?? null;
+  const normales = useMemo(() => (data
+    ? totalesDeVista(data.txs, [month], data.categories, () => 0, { vista: 'normal' }, data.intereses)[0]
+    : null), [data, month]);
+  const enQue = useMemo(() => (data && a && normales && deEventos
+    ? enQueSeFue({
+      month, totals: normales, txs: data.txs, categories: data.categories, planOf: a.planOf, intereses: data.intereses,
+      eventos: vista === 'todo' && deEventos.mostrar ? deEventos : null, fmt,
+    })
+    : null), [data, a, normales, deEventos, vista, month, fmt]);
+  const planHabitual = (enQue?.tipos ?? []).filter((t) => t.key === 'needs' || t.key === 'wants').reduce((s, t) => s + (t.presupuesto ?? 0), 0);
   const daily = useMemo(() => (data ? dailySpend(month, localToday(), data.txs, data.categories, data.intereses) : null), [data, month]);
 
   const selected = useMemo(() => new Set(
@@ -93,7 +111,7 @@ function ComoTeFue() {
   const dismissUndo = useCallback(() => setUndo(null), []);
   const clearMessage = useCallback(() => setMessage(null), []);
 
-  if (!data || !a) return <PageSkeleton variant="detail" />;
+  if (!data || !a || !normales || !deEventos) return <PageSkeleton variant="detail" />;
 
   const title = monthTitle(month, current);
   const pill = (
@@ -245,7 +263,27 @@ function ComoTeFue() {
               onRegisterIncome={() => openAddSheet({ type: 'income' })}
               fmt={fmt}
             />
-            {enQue && <EnQueSeFue month={month} data={enQue} fmt={fmt} />}
+            {deEventos.mostrar && (
+              <div className="mt-3.5 flex flex-col gap-3">
+                <SelectorVista vista={vista} onVista={(v) => { setVistaElegida(v); setEventoElegido(null); }} eventos={deEventos.eventos} eventoId={evento?.id ?? null} onEvento={setEventoElegido} />
+                <GastoDeVista
+                  vista={vista}
+                  evento={evento?.nombre ?? null}
+                  gastado={vista === 'todo' ? cur.spent : vista === 'normal' ? normales.spent : (evento ?? deEventos).gastado}
+                  // Sin plan habitual, el total no se compara solo contra lo esperado de eventos.
+                  presupuesto={vista === 'todo' && !(planHabitual > 0) ? 0 : presupuestoDeVista(vista, planHabitual, (evento ?? deEventos).presupuesto)}
+                  eventos={deEventos.gastado}
+                  normal={normales.spent}
+                  fmt={fmt}
+                />
+              </div>
+            )}
+            {vista === 'eventos'
+              ? <EventosDelMesLista datos={deEventos} eventoId={evento?.id ?? null} fmt={fmt} />
+              : enQue && <EnQueSeFue month={month} data={enQue} sinEventos={vista === 'normal'} fmt={fmt} />}
+            {deEventos.mostrar && (
+              <p className={`mt-2.5 px-1 text-[13px] leading-[1.4] ${TEXT_MUTED}`}>El selector solo cambia lo que ves. Tu balance y tu puntaje usan siempre el total.</p>
+            )}
             <Highlights good={a.highlights.good} bad={a.highlights.bad} />
             <SaludBlock householdId={data.householdId} month={month} />
 

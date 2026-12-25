@@ -10,6 +10,8 @@ import { resolveCaps, type CapKey } from '@/lib/recomendaciones';
 import type { CtfCategory, CtfTx } from '@/lib/como-te-fue';
 import { loadInteresesDeuda } from '@/lib/metricas-mes-data';
 import type { InteresesDeuda } from '@/lib/metricas-mes';
+import { loadEventos, loadFotosEventos, type Evento } from '@/lib/eventos-data';
+import type { FotoRubro } from '@/lib/eventos/plan';
 import type { BudgetSubItem, IncomeEntry } from '@/types';
 
 export interface CtfData {
@@ -29,6 +31,9 @@ export interface CtfData {
   earliest: string | null;
   /** Intereses de los pagos a deudas del rango (lib/metricas-mes). */
   intereses: InteresesDeuda;
+  /** Eventos del hogar y lo que se esperaba de cada rubro al cerrar el mes. */
+  eventos: Evento[];
+  fotosEventos: FotoRubro[];
 }
 
 export type CtfLoad = { status: 'login' } | { status: 'onboarding' } | { status: 'ok'; data: CtfData };
@@ -54,7 +59,7 @@ async function fetchTxs(supabase: SupabaseClient, hid: string, from: string, to:
       if (!data || data.length < PAGE) return { rows, error: null };
     }
   };
-  const first = await run('id, category_id, budget_sub_item_id, amount, type, transaction_type, date, description');
+  const first = await run('id, category_id, budget_sub_item_id, amount, type, transaction_type, date, description, evento_concepto_id');
   if (!first.error) return first.rows;
   // Sin la migración del Plan del mes no existe budget_sub_item_id.
   return (await run('id, category_id, amount, type, date, description')).rows;
@@ -72,7 +77,7 @@ export async function loadComoTeFue(
 
   const rangeFrom = monthRange(opts.from).from;
   const rangeTo = monthRange(opts.to).to;
-  const [profileRes, catsRes, subsRes, incomesRes, capsRes, earliestRes, txs, snapRes, intereses] = await Promise.all([
+  const [profileRes, catsRes, subsRes, incomesRes, capsRes, earliestRes, txs, snapRes, intereses, eventos, fotosEventos] = await Promise.all([
     supabase.from('users').select('full_name').eq('id', user.id).single(),
     supabase.from('budget_categories').select('*').eq('household_id', hid).order('created_at', { ascending: true }),
     supabase.from('budget_sub_items').select('*').eq('household_id', hid).order('created_at', { ascending: true }),
@@ -85,6 +90,8 @@ export async function loadComoTeFue(
       ? supabase.from('budget_snapshots').select('category_id, amount').eq('household_id', hid).eq('month', `${opts.snapshotMonth}-01`)
       : Promise.resolve({ data: [] as { category_id: string; amount: number }[] }),
     loadInteresesDeuda(supabase, hid, rangeFrom, rangeTo),
+    loadEventos(supabase, hid),
+    opts.snapshotMonth ? loadFotosEventos(supabase, hid, opts.snapshotMonth) : Promise.resolve([]),
   ]);
 
   const snapshots: Record<string, number> = {};
@@ -108,6 +115,8 @@ export async function loadComoTeFue(
       snapshots,
       earliest: first ? first.slice(0, 7) : null,
       intereses,
+      eventos: eventos ?? [],
+      fotosEventos,
     },
   };
 }

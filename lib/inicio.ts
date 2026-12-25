@@ -1,6 +1,7 @@
 // Cálculos de la pantalla Inicio: cuánto puedes gastar hoy, estado del mes,
 // alerta única y barras de "¿En qué se va?". Sin dependencias de React.
 import { computeCategoryPace, type PaceMode } from './resumen/pace';
+import { sinEventos } from './eventos/gasto';
 import { destinoDe, resumirMovimientos, type InteresesDeuda } from './metricas-mes';
 
 export interface HomeCategory {
@@ -21,6 +22,7 @@ export interface HomeTx {
   type: 'expense' | 'income';
   date?: string;
   transaction_type?: string | null;
+  evento_concepto_id?: string | null;
 }
 
 export type HomeStatus = 'bien' | 'cuidado' | 'pasaste';
@@ -57,7 +59,10 @@ export interface HomeSummary {
   budget: number;
   /** Apartado para fijos que faltan (inicio de mes). */
   reserved: number;
+  /** Gasto del día a día (sin eventos): el que se compara con el plan. */
   spent: number;
+  /** Gasto del mes en eventos; va aparte del plan habitual. */
+  eventos: number;
   left: number;
   daysLeft: number;
   perDay: number;
@@ -87,8 +92,10 @@ export function computeHome(categories: HomeCategory[], monthTx: HomeTx[], today
   const budget = spendable.reduce((s, c) => s + Math.max(0, Number(c.budgeted_amount) || 0), 0);
 
   // "Gastaste" del mes: la misma cuenta que Cómo te fue (lib/metricas-mes).
-  const txs = monthTx.map((t) => ({ ...t, date: t.date ?? '' }));
+  const todos = monthTx.map((t) => ({ ...t, date: t.date ?? '' }));
+  const txs = sinEventos(todos);
   const spent = resumirMovimientos(txs, categories, intereses).consumo;
+  const eventos = Math.round((resumirMovimientos(todos, categories, intereses).consumo - spent) * 100) / 100;
   const bucketOf = new Map(categories.map((c) => [c.id, c.bucket]));
   const spentBy: Record<string, number> = {};
   for (const t of txs) {
@@ -142,7 +149,7 @@ export function computeHome(categories: HomeCategory[], monthTx: HomeTx[], today
     .map((c) => ({ id: c.id, name: c.name, icon: c.icon, bucket: c.bucket, spent: spentBy[c.id] }))
     .sort((a, b) => b.spent - a.spent);
 
-  return { budget, reserved, spent, left, daysLeft, perDay, pct, status, overCategory, catBars, spendByCategory };
+  return { budget, reserved, spent, eventos, left, daysLeft, perDay, pct, status, overCategory, catBars, spendByCategory };
 }
 
 export type LoQueSigueKind = 'ingreso' | 'cierre' | 'inicio-mes' | 'sin-registrar' | 'paso' | 'ahorro';

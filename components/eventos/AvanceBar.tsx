@@ -14,12 +14,14 @@ const COLOR: Record<EstadoAvance, string> = {
 }
 const EXCESO = '#EF4444'
 
-export function AvanceBar({ presupuesto, gastado, fmt, inverse = false }: {
+export function AvanceBar({ presupuesto, gastado, fmt, inverse = false, sinMonto = inverse }: {
   presupuesto: number
   gastado: number
   fmt: (n: number) => string
   /** Sobre el fondo oscuro del encabezado. */
   inverse?: boolean
+  /** El monto gastado ya está arriba, en grande. */
+  sinMonto?: boolean
 }) {
   const a = avance(presupuesto, gastado)
   const muted = inverse ? 'text-[#CBD8E8]' : TEXT_MUTED
@@ -46,8 +48,7 @@ export function AvanceBar({ presupuesto, gastado, fmt, inverse = false }: {
       </span>
       <span className="flex items-baseline flex-wrap justify-between gap-x-3 text-[13px] [font-variant-numeric:tabular-nums]">
         <span className={muted}>
-          {/* En el encabezado el monto gastado ya está arriba, en grande. */}
-          {!inverse && <b className={`font-semibold ${strong}`}>{fmt(gastado)} </b>}
+          {!sinMonto && <b className={`font-semibold ${strong}`}>{fmt(gastado)} </b>}
           {a.pct !== null && <>de {fmt(presupuesto)} · {a.pct}%</>}
         </span>
         <span className={`font-semibold ${estadoClase}`}>{estadoTexto}</span>

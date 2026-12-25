@@ -2,7 +2,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { plantillaDe, type EventoTipo } from './eventos'
 import { getMerchantKey } from './transactions/merchant-key'
-import type { EventoPlan } from './eventos/plan'
+import type { EventoPlan, FotoRubro } from './eventos/plan'
 import { leerPlantilla, type RubroPlantilla } from './eventos/plantillas'
 import { ejecucion, gastadoPorMes, type EjecucionRubro, type GastadoPorMes, type Rubro } from './eventos/rubros'
 
@@ -100,6 +100,14 @@ export async function loadEventos(supabase: SupabaseClient, householdId?: string
     })
 }
 
+/** Lo esperado de cada rubro que se guardó al cerrar ese mes ([] si no hay o falla). */
+export async function loadFotosEventos(supabase: SupabaseClient, householdId: string, mes: string): Promise<FotoRubro[]> {
+  const { data } = await supabase.from('evento_plan_snapshots').select('evento_id, concepto_id, nombre, mes, monto')
+    .eq('household_id', householdId).eq('mes', `${mes}-01`)
+  return ((data ?? []) as { evento_id: string; concepto_id: string | null; nombre: string; mes: string; monto: number | string }[])
+    .map((f) => ({ eventoId: f.evento_id, rubroId: f.concepto_id, nombre: f.nombre, mes: f.mes.slice(0, 7), monto: Number(f.monto) || 0 }))
+}
+
 export interface MiPlantilla {
   id: string
   nombre: string
@@ -130,6 +138,12 @@ export async function loadEventosParaAsignar(supabase: SupabaseClient, household
   const { data } = user ? await supabase.from('households').select('id').eq('owner_id', user.id) : { data: [] }
   const propios = new Set(((data ?? []) as { id: string }[]).map((h) => h.id))
   return { todos, asignables: abiertos.filter((e) => e.familiaAsocia || propios.has(e.householdId)) }
+}
+
+/** "🎂 Cumpleaños de Sofía" del rubro de un gasto, o null. */
+export function etiquetaEvento(eventos: Evento[], rubroId: string | null | undefined): string | null {
+  const e = rubroId ? eventos.find((x) => x.rubros.some((r) => r.id === rubroId)) : undefined
+  return e ? `${plantillaDe(e.tipo).emoji} ${e.nombre}` : null
 }
 
 /** "🎂 Cumpleaños de Sofía › Pastel" del rubro de un gasto, o null. */

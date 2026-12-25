@@ -24,6 +24,7 @@ import { useTxSheets } from '@/components/movimientos/useTxSheets'
 import { CARD_BG, DIVIDER, TEXT_MUTED, TEXT_STRONG } from '@/components/movimientos/ui'
 import { StatusToast, type StatusMessage } from '@/components/movimientos/StatusToast'
 import { useMonthStart } from '@/components/inicio-de-mes/useMonthStart'
+import { sinEventos } from '@/lib/eventos/gasto'
 import { incomeCategoryIds, monthName, planSummary, receivedByIncome, spentByPart } from '@/lib/plan-del-mes'
 import { useGoals, type Goal } from '@/hooks/useGoals'
 import { AddContributionSheet } from '@/components/goals/AddContributionSheet'
@@ -50,6 +51,7 @@ interface HomeMonthTx {
   category_id: string | null
   budget_sub_item_id?: string | null
   transaction_type?: string | null
+  evento_concepto_id?: string | null
   date?: string
 }
 
@@ -122,7 +124,7 @@ export default function InicioPage() {
       const [profileRes, catsRes, monthRes0, latestRes, subsRes, incomesRes, intereses, prevSnapRes] = await Promise.all([
         supabase.from('users').select('full_name').eq('id', user.id).single(),
         supabase.from('budget_categories').select('*').eq('household_id', hid),
-        monthQuery('id, amount, type, category_id, budget_sub_item_id, transaction_type, date'),
+        monthQuery('id, amount, type, category_id, budget_sub_item_id, transaction_type, date, evento_concepto_id'),
         supabase
           .from('transactions')
           .select('*, budget_categories(name, bucket, icon)')
@@ -214,7 +216,8 @@ export default function InicioPage() {
     const monthTx = data?.monthTx ?? []
     const sum = (type: 'expense' | 'income', key: (t: HomeMonthTx) => string | null | undefined) => {
       const out: Record<string, number> = {}
-      for (const t of monthTx) {
+      // El plan habitual se compara sin los gastos de eventos.
+      for (const t of sinEventos(monthTx)) {
         const k = key(t)
         if (t.type === type && k) out[k] = (out[k] ?? 0) + Number(t.amount)
       }
@@ -360,6 +363,11 @@ export default function InicioPage() {
               >
                 <div className="h-full rounded-[5px] transition-[width,background-color] [transition-duration:600ms]" style={{ width: `${Math.min(100, s.pct * 100)}%`, background: status.bar }} />
               </div>
+              {s.eventos > 0 && (
+                <Link href="/plan?s=eventos" className="mt-1.5 flex min-h-[32px] items-center text-[13.5px] text-[#9FB3CB]">
+                  <span>Aparte: <b className="font-outfit font-bold text-white">{fmt(s.eventos)}</b> en eventos este mes ›</span>
+                </Link>
+              )}
             </>
           ) : (
             <>
@@ -463,7 +471,7 @@ export default function InicioPage() {
               {latest.map((tx) => (
                 <TxRow
                   key={tx.id}
-                  row={txRowData(tx, fmt)}
+                  row={txRowData(tx, fmt, undefined, null, sheets.eventoDe(tx))}
                   flash={sheets.flashFor(tx.id)}
                   onSelect={() => sheets.openDetail(tx.id)}
                 />

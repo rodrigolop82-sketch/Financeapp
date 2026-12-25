@@ -41,7 +41,13 @@ import { useHouseholdPeople } from '@/lib/hooks/useHouseholdPeople';
 import { freeHistoryStart } from '@/lib/plans';
 import { hiddenHistoryText } from '@/lib/premium';
 import { appendUnique, filterKey, nextReloadLimit } from '@/lib/movimientos-paging';
-import { resumirMovimientos, type Metricas } from '@/lib/metricas-mes';
+import type { CtfCategory, CtfTx } from '@/lib/como-te-fue';
+import { NotaEventos, SelectorVista } from '@/components/eventos/SelectorVista';
+import { loadFotosEventos } from '@/lib/eventos-data';
+import { eventosDelMes } from '@/lib/eventos/mes';
+import type { FotoRubro } from '@/lib/eventos/plan';
+import { gastosDeVista, type Vista } from '@/lib/eventos/vista';
+import { resumirMovimientos, type InteresesDeuda, type MetricasCategoria, type MetricasTx } from '@/lib/metricas-mes';
 import { loadMetricasInput } from '@/lib/metricas-mes-data';
 import { useRecurring } from '@/components/recurring/useRecurring';
 import { TIPO_LABEL, tipoDeMovimiento } from '@/lib/recurring/definicion';
@@ -97,7 +103,11 @@ export default function MovimientosPage() {
   const [reloadGen, setReloadGen] = useState(0);
   const cursor = useRef<{ date: string; id: string } | null>(null);
   const [totals, setTotals] = useState<MonthTotal[] | null>(null);
-  const [summary, setSummary] = useState<Metricas | null>(null);
+  // Movimientos del periodo para los totales; `periodo` dice de cuál son.
+  const [metricas, setMetricas] = useState<{ periodo: string; txs: MetricasTx[]; categories: MetricasCategoria[]; intereses: InteresesDeuda; fotos: FotoRubro[] } | null>(null);
+  // Todo · Normal · Eventos.
+  const [vistaElegida, setVistaElegida] = useState<Vista>('todo');
+  const [eventoElegido, setEventoElegido] = useState<string | null>(null);
   // Suscripción / Pago fijo de cada movimiento (lib/recurring/definicion).
   const { state: recurring } = useRecurring();
   const recurringTag = useMemo(() => {
@@ -217,6 +227,25 @@ export default function MovimientosPage() {
   const { from, to } = periodRange(scope, today);
   const browseRange = periodRange(month, today);
 
+  const { eventos } = sheets;
+  const periodo = month === 'year' ? today.slice(0, 4) : month;
+  const deEventos = useMemo(() => (metricas?.periodo === periodo
+    ? eventosDelMes({ txs: metricas.txs as CtfTx[], mes: periodo, mesActual: today.slice(0, 7), categories: metricas.categories as CtfCategory[], intereses: metricas.intereses, eventos, fotos: metricas.fotos })
+    : null), [metricas, periodo, eventos, today]);
+  // Al buscar se mira todo. En un periodo sin eventos el selector se esconde y vuelve a Todo.
+  const vista: Vista = searching || (deEventos && !deEventos.mostrar) ? 'todo' : vistaElegida;
+  const eventoId = vista === 'eventos' && (!deEventos || deEventos.eventos.some((e) => e.id === eventoElegido)) ? eventoElegido : null;
+  const summary = useMemo(() => {
+    if (!metricas) return null;
+    const resumir = (txs: MetricasTx[]) => resumirMovimientos(txs, metricas.categories, metricas.intereses);
+    const eventoDe = new Map(eventos.flatMap((e) => e.rubros.map((r) => [r.id, e.id] as const)));
+    return {
+      ...resumir(metricas.txs),
+      gastado: resumir(gastosDeVista(metricas.txs, vista, eventoDe, eventoId)).consumo,
+      normal: resumir(gastosDeVista(metricas.txs, 'normal')).consumo,
+    };
+  }, [metricas, eventos, vista, eventoId]);
+
   // Cada búsqueda nueva empieza en todo el año, sin importar el mes que se miraba.
   const wasSearching = useRef(false);
   useEffect(() => {
@@ -235,6 +264,8 @@ export default function MovimientosPage() {
         type: typeFilter === 'all' ? undefined : typeFilter,
         paidBy: personFilter !== 'all' && personFilter !== 'personal' ? personFilter : undefined,
         scope: personFilter === 'personal' ? 'personal' : undefined,
+        vista: vista === 'todo' ? undefined : vista,
+        eventoId: eventoId ?? undefined,
         limit,
         cursorDate: after?.date,
         cursorId: after?.id,
@@ -248,7 +279,7 @@ export default function MovimientosPage() {
       totals: (data.totals ?? null) as MonthTotal[] | null,
       hidden: (data.hidden ?? null) as { count: number; before: string } | null,
     };
-  }, [searchQuery, from, to, typeFilter, personFilter]);
+  }, [searchQuery, from, to, typeFilter, personFilter, vista, eventoId]);
 
   // Lo ya desplegado con "Ver más" y la época de la lista: una recarga nueva
   // invalida cualquier "Ver más" que siga en vuelo.
@@ -256,7 +287,7 @@ export default function MovimientosPage() {
   rowsRef.current = rows;
   const lastFilterKey = useRef<string | null>(null);
   const epoch = useRef(0);
-  const currentFilterKey = filterKey([searchQuery, from, to, typeFilter, personFilter]);
+  const currentFilterKey = filterKey([searchQuery, from, to, typeFilter, personFilter, vista, eventoId ?? '']);
 
   // Primera página: al entrar, al cambiar un filtro y después de cada cambio.
   // Si solo hubo un cambio (no cambió ningún filtro) la recarga es silenciosa:
@@ -322,13 +353,14 @@ export default function MovimientosPage() {
     if (!ready || !householdId) return;
     let cancelled = false;
     const summaryFrom = historyStart && browseRange.from < historyStart ? historyStart : browseRange.from;
-    loadMetricasInput(supabase, householdId, summaryFrom, browseRange.to)
-      .then(({ txs, categories: cats, intereses }) => {
-        if (!cancelled) setSummary(resumirMovimientos(txs, cats, intereses));
-      })
-      .catch(() => { if (!cancelled) setSummary(null); });
+    Promise.all([
+      loadMetricasInput(supabase, householdId, summaryFrom, browseRange.to),
+      periodo.length === 7 && periodo < today.slice(0, 7) ? loadFotosEventos(supabase, householdId, periodo) : [],
+    ])
+      .then(([input, fotos]) => { if (!cancelled) setMetricas({ periodo, ...input, fotos }); })
+      .catch(() => { if (!cancelled) setMetricas(null); });
     return () => { cancelled = true; };
-  }, [ready, supabase, householdId, browseRange.from, browseRange.to, reloadGen, historyStart]);
+  }, [ready, supabase, householdId, browseRange.from, browseRange.to, reloadGen, historyStart, periodo, today]);
 
   const loadMore = useCallback(async () => {
     if (!hasMore || loadingMore || loading || !cursor.current) return;
@@ -370,7 +402,7 @@ export default function MovimientosPage() {
 
   const byMonth = scope === 'year';
   const monthGroups = groupByMonth(rows, today);
-  const filtered = searching || typeFilter !== 'all' || personFilter !== 'all';
+  const filtered = searching || typeFilter !== 'all' || personFilter !== 'all' || vista !== 'todo';
   const personOf = household.shared ? household.byId : undefined;
   const personOptions = household.shared
     ? [{ value: 'all', label: 'Todos' }, ...household.people.filter((p) => p.access === 'full').map((p) => ({ value: p.id, label: p.name })), { value: 'personal', label: 'Personal' }]
@@ -409,7 +441,7 @@ export default function MovimientosPage() {
       type="button"
       onClick={() => setPeriodSheet('browse')}
       aria-label={`Periodo: ${periodLabel(month, today)}. Cambiar`}
-      className={`flex-none flex items-center gap-1 h-9 px-3.5 rounded-full border text-sm font-semibold text-navy dark:text-ink-100 transition-opacity ${searching ? 'opacity-50' : ''} ${BORDER} ${CARD_BG}`}
+      className={`flex-none flex items-center gap-1 h-9 px-3 min-[390px]:px-3.5 rounded-full border text-sm font-semibold text-navy dark:text-ink-100 transition-opacity ${searching ? 'opacity-50' : ''} ${BORDER} ${CARD_BG}`}
     >
       {/* En pantallas angostas, "Oct": deja lugar para "Importar" junto al título. */}
       <span className="min-[430px]:hidden">{shortPeriod(month, today)}</span>
@@ -458,7 +490,7 @@ export default function MovimientosPage() {
         type="button"
         onClick={() => (viewOnly ? openViewOnlySheet() : setImporting(true))}
         disabled={!householdId}
-        className="flex-none flex items-center h-9 px-3.5 rounded-full bg-navy text-white text-sm font-semibold dark:bg-electric"
+        className="flex-none flex items-center h-9 px-3 min-[390px]:px-3.5 rounded-full bg-navy text-white text-sm font-semibold dark:bg-electric"
       >
         Importar
       </button>
@@ -491,16 +523,29 @@ export default function MovimientosPage() {
         <div className="mt-3.5">
           {searching ? searchSummary : (
             <MonthSummary
-              spent={summary ? fmt(summary.consumo) : null}
+              spent={summary ? fmt(summary.gastado) : null}
               received={summary ? fmt(summary.ingresos) : null}
               missingIncome={!!summary && !summary.tieneIngresos}
               apartado={summary ? summary.apartado + summary.abonosDeuda : 0}
               onRegisterIncome={viewOnly ? undefined : () => openAddSheet({ type: 'income' })}
-              spentLabel={month === 'year' ? `Gastaste en ${year}` : 'Gastaste'}
+              spentLabel={vista === 'normal' ? 'Gastaste sin eventos' : vista === 'eventos' ? 'Gastaste en eventos' : month === 'year' ? `Gastaste en ${year}` : 'Gastaste'}
               fmt={fmt}
             />
           )}
         </div>
+
+        {!searching && deEventos?.mostrar && (
+          <div className="mt-3 flex flex-col gap-2">
+            <SelectorVista
+              vista={vista}
+              onVista={(v) => { setVistaElegida(v); setEventoElegido(null); setOpenRowId(null); }}
+              eventos={deEventos.eventos}
+              eventoId={eventoId}
+              onEvento={(id) => { setEventoElegido(id); setOpenRowId(null); }}
+            />
+            {vista === 'todo' && summary && <NotaEventos eventos={deEventos.gastado} normal={summary.normal} fmt={fmt} className="px-1" />}
+          </div>
+        )}
 
         {bannerText && (
           <div role="status" className="mt-3 flex items-center gap-2.5 rounded-[14px] bg-success-light dark:bg-[var(--zafi-success-bg)] px-3.5 py-3 animate-fade-up">
@@ -615,7 +660,7 @@ export default function MovimientosPage() {
                         {g.rows.map((tx) => (
                           <SwipeRow
                             key={tx.id}
-                            row={txRowData(tx, fmt, personOf, recurringTag(tx))}
+                            row={txRowData(tx, fmt, personOf, recurringTag(tx), sheets.eventoDe(tx))}
                             isOpen={openRowId === tx.id}
                             anyOpen={openRowId !== null}
                             flash={sheets.flashFor(tx.id)}

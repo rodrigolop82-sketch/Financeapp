@@ -5,12 +5,13 @@
 // `destinoDe` (lib/metricas-mes.ts), igual que "Gastaste" en todas las
 // pantallas, y los totales vienen de `monthTotals`.
 import { roundShares, savingsPct, type CtfCategory, type CtfTx, type MonthTotals } from './como-te-fue';
+import { esDeEvento } from './eventos/gasto';
 import { destinoDe, type InteresesDeuda } from './metricas-mes';
 
 /** Lo sano es ahorrar 20 % de los ingresos (mismo número que Veredicto y Graficas). */
 export const META_AHORRO_PCT = 20;
 
-export type TipoKey = 'needs' | 'wants' | 'savings';
+export type TipoKey = 'needs' | 'wants' | 'eventos' | 'savings';
 export type EstadoFila = 'over' | 'ok' | 'sin-plan';
 export type EstadoTipo = 'over' | 'ok' | 'sin-plan' | 'meta' | 'bajo';
 /** ok: dentro y ahorro ≥ 20 %. ok-bajo: dentro pero ahorro < 20 %. compensado: te pasaste pero ahorro ≥ 20 %. alerta: te pasaste y ahorro < 20 %. */
@@ -32,7 +33,7 @@ export interface TipoDetalle {
   key: TipoKey;
   label: string;
   monto: number;
-  /** % de las salidas del mes; los tres tipos suman 100. */
+  /** % de las salidas del mes; todos los tipos suman 100. */
   pct: number;
   /** Básico y gustos: suma de los planes. Ahorro: la meta (20 % de los ingresos). */
   presupuesto: number | null;
@@ -68,6 +69,7 @@ export interface EnQueSeFue {
 
 export interface EnQueSeFueInput {
   month: string;
+  /** Totales del día a día (sin eventos); ingresos y ahorro, los del mes completo. */
   totals: MonthTotals;
   /** Movimientos de varios meses o del mes: se usan solo los de `month`. */
   txs: CtfTx[];
@@ -75,10 +77,12 @@ export interface EnQueSeFueInput {
   /** Plan por categoría (con la foto del mes si ya cerró): `analyzeMonth().planOf`. */
   planOf: Record<string, number>;
   intereses?: InteresesDeuda;
+  /** Vista Todo: los eventos van en su propio bloque, contra su propio presupuesto. */
+  eventos?: { gastado: number; presupuesto: number; eventos: { id: string; nombre: string; gastado: number; presupuesto: number }[] } | null;
   fmt: (n: number) => string;
 }
 
-const LABEL: Record<TipoKey, string> = { needs: 'Lo básico', wants: 'Gustos', savings: 'Ahorro' };
+const LABEL: Record<TipoKey, string> = { needs: 'Lo básico', wants: 'Gustos', eventos: 'Eventos', savings: 'Ahorro' };
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -122,32 +126,35 @@ function variacion(valor: number, base: number | null): Variacion | null {
 function tonoYMensaje(
   gastoDiff: number | null,
   tasa: number | null,
+  conEventos: boolean,
   fmt: (n: number) => string,
 ): { tono: Tono | null; mensaje: string | null } {
   if (gastoDiff === null) return { tono: null, mensaje: null };
   const pasaste = over(gastoDiff);
   const sano = tasa !== null && tasa >= META_AHORRO_PCT;
   const sobre = fmt(Math.abs(gastoDiff));
+  const plan = conEventos ? 'tu plan del mes' : 'tu plan de básico y gustos';
+  const donde = conEventos ? 'de tu plan del mes' : 'en lo básico y gustos';
   if (!pasaste) {
-    if (tasa === null) return { tono: 'ok', mensaje: 'Dentro de tu plan de básico y gustos.' };
-    if (sano) return { tono: 'ok', mensaje: `Dentro de tu plan de básico y gustos y ahorraste ${tasa}%.` };
+    if (tasa === null) return { tono: 'ok', mensaje: `Dentro de ${plan}.` };
+    if (sano) return { tono: 'ok', mensaje: `Dentro de ${plan} y ahorraste ${tasa}%.` };
     if (tasa < 0) return { tono: 'ok-bajo', mensaje: 'Dentro del plan, pero gastaste más de lo que recibiste.' };
     return { tono: 'ok-bajo', mensaje: `Dentro del plan, pero ahorraste solo ${tasa}% (meta ${META_AHORRO_PCT}%).` };
   }
-  if (tasa === null) return { tono: 'alerta', mensaje: `Te pasaste ${sobre} en lo básico y gustos.` };
-  if (sano) return { tono: 'compensado', mensaje: `Te pasaste ${sobre} en lo básico y gustos, pero ahorraste ${tasa}% (meta ${META_AHORRO_PCT}%).` };
-  if (tasa < 0) return { tono: 'alerta', mensaje: `Te pasaste ${sobre} en lo básico y gustos y gastaste más de lo que recibiste.` };
-  return { tono: 'alerta', mensaje: `Te pasaste ${sobre} en lo básico y gustos y ahorraste solo ${tasa}% (meta ${META_AHORRO_PCT}%).` };
+  if (tasa === null) return { tono: 'alerta', mensaje: `Te pasaste ${sobre} ${donde}.` };
+  if (sano) return { tono: 'compensado', mensaje: `Te pasaste ${sobre} ${donde}, pero ahorraste ${tasa}% (meta ${META_AHORRO_PCT}%).` };
+  if (tasa < 0) return { tono: 'alerta', mensaje: `Te pasaste ${sobre} ${donde} y gastaste más de lo que recibiste.` };
+  return { tono: 'alerta', mensaje: `Te pasaste ${sobre} ${donde} y ahorraste solo ${tasa}% (meta ${META_AHORRO_PCT}%).` };
 }
 
 /** null si el mes no tiene movimientos. */
 export function enQueSeFue(input: EnQueSeFueInput): EnQueSeFue | null {
-  const { month, totals, txs, categories, planOf, intereses, fmt } = input;
+  const { month, totals, txs, categories, planOf, intereses, eventos, fmt } = input;
   if (!totals.hasData) return null;
 
   const byId = new Map(categories.map((c) => [c.id, c]));
   const bucketOf = new Map(categories.map((c) => [c.id, c.bucket as string]));
-  const acc: Record<TipoKey, Map<string, Acumulado>> = { needs: new Map(), wants: new Map(), savings: new Map() };
+  const acc: Record<TipoKey, Map<string, Acumulado>> = { needs: new Map(), wants: new Map(), eventos: new Map(), savings: new Map() };
 
   const sumar = (k: TipoKey, id: string | null, nombre: string, monto: number) => {
     const key = id ?? `__${nombre}`;
@@ -160,13 +167,16 @@ export function enQueSeFue(input: EnQueSeFueInput): EnQueSeFue | null {
     if (!tx.date.startsWith(month)) continue;
     const amt = Number(tx.amount) || 0;
     const destino = destinoDe(tx, bucketOf, intereses);
+    // El consumo de eventos no va en las categorías; lo apartado sí es del mes completo.
+    const evento = esDeEvento(tx);
+    if (evento && (destino === 'basico' || destino === 'gustos')) continue;
     if (destino === 'basico' || destino === 'gustos' || destino === 'apartado') {
       const k: TipoKey = destino === 'basico' ? 'needs' : destino === 'gustos' ? 'wants' : 'savings';
       const cat = tx.category_id ? byId.get(tx.category_id) : undefined;
       sumar(k, cat ? cat.id : null, cat ? cat.name : 'Sin categoría', amt);
     } else if (destino === 'deuda') {
       const interes = Math.min(Math.max(0, (tx.id && intereses?.get(tx.id)) || 0), Math.max(0, amt));
-      if (interes > 0) sumar('needs', null, 'Intereses de deudas', interes);
+      if (interes > 0 && !evento) sumar('needs', null, 'Intereses de deudas', interes);
       if (amt - interes > 0) sumar('savings', null, 'Pagos a deudas', amt - interes);
     }
   }
@@ -178,13 +188,13 @@ export function enQueSeFue(input: EnQueSeFueInput): EnQueSeFue | null {
     if (k && (planOf[c.id] ?? 0) > 0 && !acc[k].has(c.id)) acc[k].set(c.id, { id: c.id, nombre: c.name, gastado: 0 });
   }
 
-  const gastaste = round2(totals.spent);
+  const gastaste = round2(totals.spent + (eventos?.gastado ?? 0));
   const apartaste = round2(totals.savingsBucket);
   const salidas = round2(gastaste + apartaste);
   const ingresos = totals.hasIncome ? totals.income : null;
   const tasaAhorro = savingsPct(totals);
 
-  const [pNeeds, pWants, pSav] = roundShares([totals.needs, totals.wants, apartaste]);
+  const [pNeeds, pWants, pEventos, pSav] = roundShares([totals.needs, totals.wants, eventos?.gastado ?? 0, apartaste]);
   const needs = tipo('needs', round2(totals.needs), pNeeds, filas(acc.needs, planOf, true));
   const wants = tipo('wants', round2(totals.wants), pWants, filas(acc.wants, planOf, true));
 
@@ -197,16 +207,24 @@ export function enQueSeFue(input: EnQueSeFueInput): EnQueSeFue | null {
     categorias: filas(acc.savings, planOf, false),
   };
 
+  const bloque = eventos ? tipo('eventos', round2(eventos.gastado), pEventos, eventos.eventos.map((e): CategoriaFila => {
+    const con = e.presupuesto > 0;
+    const diff = con ? round2(e.gastado - e.presupuesto) : null;
+    return { id: e.id, nombre: e.nombre, gastado: e.gastado, presupuesto: con ? e.presupuesto : null, diff, estado: diff === null ? 'sin-plan' : over(diff) ? 'over' : 'ok' };
+  })) : null;
+
+  const deGasto = [needs, wants, ...(bloque ? [bloque] : [])];
+  // Sin plan habitual no se compara el gasto del día a día contra lo esperado de un evento.
   const presupuestoGasto = needs.presupuesto === null && wants.presupuesto === null
     ? null
-    : round2((needs.presupuesto ?? 0) + (wants.presupuesto ?? 0));
+    : round2(deGasto.reduce((s, t) => s + (t.presupuesto ?? 0), 0));
   const vsPresupuestoGasto = variacion(gastaste, presupuestoGasto);
-  const { tono, mensaje } = tonoYMensaje(vsPresupuestoGasto ? vsPresupuestoGasto.diff : null, tasaAhorro, fmt);
+  const { tono, mensaje } = tonoYMensaje(vsPresupuestoGasto ? vsPresupuestoGasto.diff : null, tasaAhorro, !!bloque, fmt);
 
   return {
     month, salidas, gastaste, apartaste, ingresos, tasaAhorro, presupuestoGasto,
     vsIngresos: variacion(salidas, ingresos),
     vsPresupuestoGasto, tono, mensaje,
-    tipos: [needs, wants, ahorro],
+    tipos: [...deGasto, ahorro],
   };
 }

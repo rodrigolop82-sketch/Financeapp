@@ -78,7 +78,7 @@ export function AsignarEvento({ eventos, value, onChange, gasto, monto, fmt }: {
           />
           <p className={`text-[13px] leading-[1.45] ${TEXT_MUTED}`}>
             {llega && <>Esperado en {longMonth(mes)}: {fmt(llega.esperado)}. {monto > 0 && <>Con este gasto llegas a <b className={llega.total > llega.esperado ? 'text-warning-text dark:text-warning' : TEXT_STRONG}>{fmt(llega.total)}</b>. </>}</>}
-            Cuenta en el rubro del evento y conserva su categoría.
+            Cuenta en el rubro del evento y no baja tu presupuesto del día a día.
           </p>
         </>
       )}

@@ -138,6 +138,8 @@ export interface SearchTransaction extends Transaction {
   category_name: string;
   category_bucket: 'needs' | 'wants' | 'savings' | 'income';
   category_icon: string | null;
+  /** Rubro del evento del gasto (lib/eventos). */
+  evento_concepto_id?: string | null;
 }
 
 export interface SearchMonthTotal {
