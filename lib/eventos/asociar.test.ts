@@ -67,9 +67,12 @@ describe('evento sugerido', () => {
 
 describe('asignar por fechas', () => {
   it('rango inicial', () => {
-    expect(rangoInicial({ fechaInicio: '2026-10-10', fechaFin: '2026-10-20' }, '2026-10-14')).toEqual({ desde: '2026-10-10', hasta: '2026-10-14' })
-    expect(rangoInicial({ fechaInicio: '2026-09-01', fechaFin: null }, '2026-10-14')).toEqual({ desde: '2026-09-01', hasta: '2026-09-01' })
-    expect(rangoInicial({ fechaInicio: '2027-01-01', fechaFin: null }, '2026-10-31')).toEqual({ desde: '2026-10-01', hasta: '2026-10-31' })
+    expect(rangoInicial({ tipo: 'boda', fechaInicio: '2026-10-10', fechaFin: '2026-10-20' }, '2026-10-14')).toEqual({ desde: '2026-10-10', hasta: '2026-10-14' })
+    expect(rangoInicial({ tipo: 'boda', fechaInicio: '2026-09-01', fechaFin: null }, '2026-10-14')).toEqual({ desde: '2026-09-01', hasta: '2026-09-01' })
+    expect(rangoInicial({ tipo: 'boda', fechaInicio: '2027-01-01', fechaFin: null }, '2026-10-31')).toEqual({ desde: '2026-10-01', hasta: '2026-10-31' })
+    const viajeSinFin = { tipo: 'vacacion', fechaInicio: '2026-10-28', fechaFin: null }
+    expect(rangoInicial(viajeSinFin, '2026-11-20')).toEqual({ desde: '2026-10-28', hasta: '2026-11-03' })
+    expect(rangoInicial(viajeSinFin, '2026-10-30')).toEqual({ desde: '2026-10-28', hasta: '2026-10-30' })
   })
   it('fijos y los de otro evento no se preseleccionan', () => {
     expect(preseleccionado({ fijo: false, otroEvento: null })).toBe(true)

@@ -124,15 +124,22 @@ export function llegasA(e: EventoAsignable, rubroId: string, mes: string, monto:
   return { esperado, total: Math.round(((e.gastado[rubroId]?.[mes] ?? 0) + monto) * 100) / 100 }
 }
 
-/** Fechas con que abre "Asignar gastos": las del evento, o los últimos 30 días si aún no llega. */
-export function rangoInicial(e: Pick<EventoAsignable, 'fechaInicio' | 'fechaFin'>, today: string): { desde: string; hasta: string } {
+function sumarDias(fecha: string, n: number): string {
+  const d = new Date(`${fecha}T12:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + n)
+  return d.toISOString().slice(0, 10)
+}
+
+/**
+ * Fechas con que abre "Asignar gastos": las del evento, o los últimos 30 días si
+ * aún no llega. Un viaje sin fecha de fin propone una semana; el resto, su día.
+ */
+export function rangoInicial(e: Pick<EventoAsignable, 'fechaInicio' | 'fechaFin'> & { tipo: string }, today: string): { desde: string; hasta: string } {
   if (e.fechaInicio && e.fechaInicio <= today) {
-    const fin = e.fechaFin ?? e.fechaInicio
+    const fin = e.fechaFin ?? (e.tipo === 'vacacion' ? sumarDias(e.fechaInicio, 6) : e.fechaInicio)
     return { desde: e.fechaInicio, hasta: fin < today ? fin : today }
   }
-  const d = new Date(`${today}T12:00:00Z`)
-  d.setUTCDate(d.getUTCDate() - 30)
-  return { desde: d.toISOString().slice(0, 10), hasta: today }
+  return { desde: sumarDias(today, -30), hasta: today }
 }
 
 /** Se preselecciona todo menos los pagos fijos y lo que ya es de otro evento. */
