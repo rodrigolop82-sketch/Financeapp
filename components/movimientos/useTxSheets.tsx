@@ -17,7 +17,11 @@ import { CategorySheet } from './CategorySheet';
 import { DateSheet, OptionSheet } from './OptionSheet';
 import { StatusToast, type StatusMessage } from './StatusToast';
 import type { SubItemOption } from './SubItemPicker';
-import { etiquetaConcepto, loadOpcionesEventos, type OpcionConcepto } from '@/lib/eventos-data';
+import { etiquetaRubro, loadEventosParaAsignar, type EventosParaAsignar } from '@/lib/eventos-data';
+import { textoErrorAsignar } from '@/lib/eventos/asociar';
+import { EventoDeGasto } from '@/components/eventos/AsignarEvento';
+import { useEffectivePlan } from '@/lib/hooks/useEffectivePlan';
+import { isPremium } from '@/lib/plans';
 
 type SheetView = 'detail' | 'category' | 'date' | 'payment' | 'evento';
 
@@ -85,35 +89,41 @@ export function useTxSheets({ rows, setRows, categories, fmt, today, onChanged, 
   }, [supabase, catIds]);
   const deletion = useUndoableDelete(setRows, onChanged);
 
-  // Plan › Eventos: conceptos de los eventos activos y el del movimiento abierto.
-  const [eventoOps, setEventoOps] = useState<OpcionConcepto[]>([]);
+  // Plan › Eventos: los del hogar y el rubro del movimiento abierto.
+  const plan = useEffectivePlan();
+  const [eventos, setEventos] = useState<EventosParaAsignar>({ todos: [], asignables: [] });
+  const asignables = plan && isPremium(plan.plan) && plan.access !== 'view' ? eventos.asignables : [];
+  const [savingEvento, setSavingEvento] = useState(false);
   const [txEvento, setTxEvento] = useState<{ txId: string; conceptoId: string | null } | null>(null);
   useEffect(() => {
     let cancelled = false;
-    void loadOpcionesEventos(supabase).then((ops) => { if (!cancelled) setEventoOps(ops); });
+    void loadEventosParaAsignar(supabase).then((e) => { if (!cancelled) setEventos(e); });
     return () => { cancelled = true; };
   }, [supabase]);
   const detailId = sheet?.view === 'detail' ? sheet.txId : null;
   useEffect(() => {
-    if (!detailId || eventoOps.length === 0 || txEvento?.txId === detailId) return;
+    if (!detailId || eventos.todos.length === 0 || txEvento?.txId === detailId) return;
     let cancelled = false;
     supabase.from('transactions').select('evento_concepto_id').eq('id', detailId).maybeSingle()
       .then(({ data }: { data: { evento_concepto_id: string | null } | null }) => {
         if (!cancelled) setTxEvento({ txId: detailId, conceptoId: data?.evento_concepto_id ?? null });
       });
     return () => { cancelled = true; };
-  }, [supabase, detailId, eventoOps.length, txEvento?.txId]);
+  }, [supabase, detailId, eventos.todos.length, txEvento?.txId]);
 
   async function saveEvento(id: string, conceptoId: string | null) {
-    const prev = txEvento;
-    setTxEvento({ txId: id, conceptoId });
+    setSavingEvento(true);
     const { error } = await supabase.from('transactions').update({ evento_concepto_id: conceptoId }).eq('id', id);
+    setSavingEvento(false);
     if (error) {
-      setTxEvento(prev);
-      setMessage({ text: 'No se pudo guardar el cambio. Intenta de nuevo.', tone: 'error' });
+      setMessage({ text: textoErrorAsignar(error.message), tone: 'error' });
       return;
     }
+    setTxEvento({ txId: id, conceptoId });
+    setSheet({ view: 'detail', txId: id, back: null });
     flash(id);
+    // Lo gastado y los comercios del evento cambiaron.
+    setEventos(await loadEventosParaAsignar(supabase));
   }
 
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -220,20 +230,22 @@ export function useTxSheets({ rows, setRows, categories, fmt, today, onChanged, 
             subItemName={subItems.find((p) => p.id === selected.budget_sub_item_id)?.name}
             people={household.shared ? household.people : undefined}
             onSaveHousehold={(id, patch) => { void updateTx(id, patch); }}
-            eventoLabel={eventoOps.length === 0 || txEvento?.txId !== selected.id ? undefined
-              : (() => { const o = eventoOps.find((x) => x.conceptoId === txEvento.conceptoId); return o ? etiquetaConcepto(o) : txEvento.conceptoId ? 'Un evento terminado' : null; })()}
+            eventoLabel={txEvento?.txId !== selected.id || (!txEvento.conceptoId && asignables.length === 0) ? undefined
+              : etiquetaRubro(eventos.todos, txEvento.conceptoId)}
             onOpenEvento={() => setSheet({ view: 'evento', txId: selected.id, back: 'detail' })}
           />
         )}
         {sheet?.view === 'evento' && selected && (
-          <OptionSheet<string>
-            title="¿Es para un evento?"
-            options={[{ value: '', label: 'No es de un evento' }, ...eventoOps.map((o) => ({ value: o.conceptoId, label: etiquetaConcepto(o) }))]}
-            selected={txEvento?.txId === selected.id ? txEvento.conceptoId ?? '' : ''}
-            onSelect={(id) => {
-              void saveEvento(selected.id, id || null);
-              setSheet({ view: 'detail', txId: selected.id, back: null });
-            }}
+          <EventoDeGasto
+            key={selected.id}
+            eventos={asignables}
+            rubroActual={txEvento?.txId === selected.id ? txEvento.conceptoId : null}
+            etiquetaActual={txEvento?.txId === selected.id ? etiquetaRubro(eventos.todos, txEvento.conceptoId) : null}
+            gasto={{ descripcion: selected.description, fecha: selected.date, categoria: selected.category_name }}
+            monto={txEvento?.conceptoId ? 0 : Number(selected.amount)}
+            fmt={fmt}
+            saving={savingEvento}
+            onSave={(rubroId) => { void saveEvento(selected.id, rubroId); }}
           />
         )}
         {sheet?.view === 'category' && selected && (

@@ -28,6 +28,9 @@ import { longMonth } from '@/lib/como-te-fue'
 import { notifyScoreInputsChanged } from '@/lib/score-feedback'
 import { MAX_NOMBRE, metaParaEvento, personasEvento, plantillaDe, textoCuenta, textoFechas } from '@/lib/eventos'
 import { gastadoRubro, loadEventos, type Evento } from '@/lib/eventos-data'
+import { guardarAsignaciones } from '@/lib/eventos/asociar'
+import { UndoToast } from '@/components/transactions/UndoToast'
+import { OptionSheet } from '@/components/movimientos/OptionSheet'
 import { mesCargado, mesCorto, porVenir, revisar, textoRevision } from '@/lib/eventos/estado'
 import { calendario } from '@/lib/eventos/plan'
 import { ejecucion, mesesDeRubro } from '@/lib/eventos/rubros'
@@ -43,6 +46,7 @@ interface GoalRow { id: string; name: string; target_amount: number; current_amo
 
 type Sheet =
   | { kind: 'evento' }
+  | { kind: 'gasto'; tx: TxRow }
   | { kind: 'eliminar' }
 
 export default function EventoPage() {
@@ -60,6 +64,7 @@ export default function EventoPage() {
   const [goal, setGoal] = useState<GoalRow | null>(null)
   const [sheet, setSheet] = useState<Sheet | null>(null)
   const [busy, setBusy] = useState(false)
+  const [undo, setUndo] = useState<{ texto: string; id: string; rubroId: string } | null>(null)
   const [premiumOpen, setPremiumOpen] = useState(false)
   const [message, setMessage] = useState<StatusMessage | null>(null)
 
@@ -122,6 +127,8 @@ export default function EventoPage() {
   const cuenta = ev.archivedAt ? 'Terminado' : textoCuenta(ev.fechaInicio, ev.fechaFin, today)
   const canWrite = !!plan && plan.access !== 'view'
   const canEdit = canWrite && isPremium(plan.plan)
+  // Con el interruptor de familia apagado, solo quien administra el hogar asigna gastos.
+  const canAsignar = canEdit && !ev.archivedAt && (ev.familiaAsocia || plan.isOwner)
   const nombreRubro = new Map(ev.rubros.map((c) => [c.id, c.nombre]))
   const revision = ev.archivedAt ? null : textoRevision(revisar(ev.rubros, ev.total, ev.gastado), fmt)
   const cal = calendario(ev, ev.gastado)
@@ -130,6 +137,30 @@ export default function EventoPage() {
   const viene = ev.archivedAt ? [] : porVenir(ev, ev.gastado, mes)
   const editarRubros = `/eventos/${ev.id}/rubros`
   const fail = (text = 'No se pudo guardar. Intenta de nuevo.') => setMessage({ text, tone: 'error' })
+
+  /** Cambia el rubro de un gasto o lo quita del evento (null). */
+  async function moverGasto(tx: TxRow, rubroId: string | null) {
+    setSheet(null)
+    if (rubroId === tx.evento_concepto_id) return
+    setBusy(true)
+    const error = await guardarAsignaciones(supabase, [{ id: tx.id, rubroId }], [])
+    setBusy(false)
+    if (error) { fail(error); return }
+    const nombre = tx.description || 'El gasto'
+    // Quitarlo se puede deshacer solo si después se puede volver a asignar.
+    if (rubroId || canAsignar) setUndo({ texto: rubroId ? `${nombre} pasó a ${nombreRubro.get(rubroId)}` : `${nombre} ya no es del evento`, id: tx.id, rubroId: tx.evento_concepto_id })
+    else setMessage({ text: `${nombre} ya no es del evento`, tone: 'ok' })
+    await load()
+  }
+
+  async function deshacerGasto() {
+    const u = undo
+    setUndo(null)
+    if (!u) return
+    const error = await guardarAsignaciones(supabase, [{ id: u.id, rubroId: u.rubroId }], [])
+    if (error) { fail('No se pudo deshacer. Intenta de nuevo.'); return }
+    await load()
+  }
 
   async function guardarEvento(f: DatosEvento) {
     const personas = personasEvento(f.personas.trim())
@@ -299,8 +330,11 @@ export default function EventoPage() {
           </>
         )}
 
-        {canEdit && !ev.archivedAt && (
-          <button type="button" onClick={() => openAddSheet()} className={`mt-5 ${PRIMARY_BUTTON}`}>Registrar gasto del evento</button>
+        {canAsignar && ev.rubros.length > 0 && (
+          <div className="mt-5 flex flex-col gap-1">
+            <button type="button" onClick={() => openAddSheet({ eventoId: ev.id })} className={PRIMARY_BUTTON}>Registrar gasto del evento</button>
+            <Link href={`/eventos/${ev.id}/asignar`} className={`flex h-11 items-center justify-center text-[15px] font-semibold ${LINK_TEXT}`}>Asignar gastos por fechas</Link>
+          </div>
         )}
 
         {(goal || canEdit) && <><GroupTitle>Ahorrar para esto</GroupTitle>
@@ -331,18 +365,23 @@ export default function EventoPage() {
         <ListCard>
           {txs.length === 0 ? (
             <p className={`py-3 text-sm leading-[1.45] ${TEXT_MUTED}`}>
-              Aún no hay gastos. Al agregar un gasto, toca “Evento” y elige este evento y su rubro. También puedes asignarlo desde el detalle del movimiento.
+              Aún no hay gastos.{canAsignar && ' Registra uno, asigna varios por fechas o abre un gasto en Movimientos y toca “Evento”.'}
             </p>
-          ) : txs.map((t) => (
-            <div key={t.id} className={`flex items-center gap-3 py-3 ${ROW_DIVIDER}`}>
-              <RowBody
-                tile={<Tile>🧾</Tile>}
-                name={t.description || 'Gasto'}
-                help={`${nombreRubro.get(t.evento_concepto_id) ?? ''} · ${textoFechas(t.date, null, today)}`}
-              />
-              <RowAmount>{fmt(t.amount)}</RowAmount>
-            </div>
-          ))}
+          ) : txs.map((t) => {
+            const body = (
+              <>
+                <RowBody
+                  tile={<Tile>🧾</Tile>}
+                  name={t.description || 'Gasto'}
+                  help={`${nombreRubro.get(t.evento_concepto_id) ?? ''} · ${textoFechas(t.date, null, today)}`}
+                />
+                <RowAmount>{fmt(t.amount)}</RowAmount>
+              </>
+            )
+            return canWrite
+              ? <button key={t.id} type="button" disabled={busy} onClick={() => setSheet({ kind: 'gasto', tx: t })} className={`flex w-full items-center gap-3 py-3 text-left transition duration-150 active:scale-[0.98] ${ROW_DIVIDER}`}>{body}</button>
+              : <div key={t.id} className={`flex items-center gap-3 py-3 ${ROW_DIVIDER}`}>{body}</div>
+          })}
         </ListCard>
         {canWrite && (
           <div className="mt-6 flex flex-col gap-1">
@@ -355,7 +394,16 @@ export default function EventoPage() {
         )}
       </div>
 
-      <BottomSheet themed open={!!sheet} onClose={() => setSheet(null)} label={sheet?.kind === 'evento' ? 'Editar evento' : 'Eliminar evento'}>
+      <BottomSheet themed open={!!sheet} onClose={() => setSheet(null)} label={sheet?.kind === 'evento' ? 'Editar evento' : sheet?.kind === 'gasto' ? 'Gasto del evento' : 'Eliminar evento'}>
+        {sheet?.kind === 'gasto' && (
+          <GastoDelEvento
+            tx={sheet.tx}
+            subtitulo={`${fmt(sheet.tx.amount)} · ${nombreRubro.get(sheet.tx.evento_concepto_id) ?? ''}`}
+            rubros={canEdit ? ev.rubros : []}
+            sinVuelta={!canAsignar}
+            onRubro={(rubroId) => void moverGasto(sheet.tx, rubroId)}
+          />
+        )}
         {sheet?.kind === 'evento' && (
           <EventoForm ev={ev} busy={busy} emoji={p.emoji} familiar={plan?.plan === 'family'} onSave={(f) => void guardarEvento(f)} />
         )}
@@ -368,8 +416,33 @@ export default function EventoPage() {
         )}
       </BottomSheet>
       <PremiumSheet reason="eventos" open={premiumOpen} onClose={() => setPremiumOpen(false)} />
+      <UndoToast visible={!!undo && !message} title={undo?.texto ?? ''} onUndo={() => void deshacerGasto()} onDismiss={() => setUndo(null)} />
       <StatusToast message={message} onDone={() => setMessage(null)} />
     </AppShell>
+  )
+}
+
+/** Cambiar el rubro de un gasto del evento o quitarlo. */
+function GastoDelEvento({ tx, subtitulo, rubros, sinVuelta, onRubro }: {
+  tx: TxRow
+  subtitulo: string
+  /** Vacío: solo se puede quitar. */
+  rubros: { id: string; nombre: string }[]
+  /** Si lo quita, no podrá volver a asignarlo. */
+  sinVuelta: boolean
+  onRubro: (rubroId: string | null) => void
+}) {
+  const [cambiar, setCambiar] = useState(false)
+  if (cambiar) {
+    return <OptionSheet<string> title="¿En qué rubro va?" options={rubros.map((r) => ({ value: r.id, label: r.nombre }))} selected={tx.evento_concepto_id} onSelect={onRubro} />
+  }
+  return (
+    <div className="flex flex-col gap-3 px-5 pb-[calc(24px+env(safe-area-inset-bottom))] pt-2">
+      <SheetHeader emoji="🧾" title={tx.description || 'Gasto'} subtitle={subtitulo} />
+      {rubros.length > 1 && <button type="button" onClick={() => setCambiar(true)} className={PRIMARY_BUTTON}>Cambiar rubro</button>}
+      <button type="button" onClick={() => onRubro(null)} className={DANGER_TEXT_BUTTON}>Quitar del evento</button>
+      <p className={`text-center text-[13px] leading-[1.4] ${TEXT_MUTED}`}>Sigue en Movimientos con su categoría.{sinVuelta && ' No podrás volver a asignarlo a este evento.'}</p>
+    </div>
   )
 }
 

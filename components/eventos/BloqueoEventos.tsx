@@ -31,7 +31,7 @@ function ejemplo(today: string): Evento {
   const fecha = `${addMonths(mes, 9)}-12`
   const rubros = rubrosDePlantilla(plantillaDe('vacacion').rubros, 40000, fecha, mes).map((r, i) => ({ id: `r${i}`, ...r }))
   return {
-    id: 'ejemplo', tipo: 'vacacion', nombre: 'Vacaciones en familia', fechaInicio: fecha, fechaFin: null, personas: 4, goalId: null,
+    id: 'ejemplo', householdId: '', comercios: {}, tipo: 'vacacion', nombre: 'Vacaciones en familia', fechaInicio: fecha, fechaFin: null, personas: 4, goalId: null,
     archivedAt: null, mesTerminado: null, borrador: false, sumarAlPlan: true, avisar80: true, familiaAsocia: true, reajustarMeses: true,
     ajustarImprevistos: true, rubros, gastado: { r0: { [mes]: 11400 }, r1: { [mes]: 3500 } }, total: 40000, ejecucion: ejecucion(40000, 14900),
   }
