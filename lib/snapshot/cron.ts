@@ -4,14 +4,15 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { sendPushToUser } from '../push-send'
+import { gastoSeparado } from '../eventos/gasto'
 import { deviceHouseholds } from '../recurring/cron'
 import { loadWeeklySnapshot, weekBounds } from './data'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Admin = SupabaseClient<any>
 
-export function weeklySnapshotCopy(total: string): { title: string; body: string } {
-  return { title: 'Tu semana', body: `Tu semana en Zafi está lista: gastaste ${total}. Tócala para verla.` }
+export function weeklySnapshotCopy(gasto: string): { title: string; body: string } {
+  return { title: 'Tu semana', body: `Tu semana en Zafi está lista: gastaste ${gasto}. Tócala para verla.` }
 }
 
 export async function sendWeeklySnapshots(admin: Admin, deviceUserIds: string[], today: string, fmt: (n: number) => string): Promise<number> {
@@ -26,10 +27,10 @@ export async function sendWeeklySnapshots(admin: Admin, deviceUserIds: string[],
     try {
       const bounds = await weekBounds(admin, hid, today)
       if (!bounds) continue
-      const { snapshot } = await loadWeeklySnapshot(admin, hid, bounds.latest)
+      const { snapshot, vistas } = await loadWeeklySnapshot(admin, hid, bounds.latest)
       if (snapshot.isSparse) continue
       const key = `weekly_snapshot:${hid}:${bounds.latest}`
-      const copy = weeklySnapshotCopy(fmt(snapshot.totalVariable))
+      const copy = weeklySnapshotCopy(gastoSeparado(vistas.normal.totalVariable, vistas.eventos?.totalVariable ?? 0, fmt))
       for (const userId of to) {
         const { data: prev } = await admin.from('notification_log').select('id').eq('user_id', userId).contains('payload', { key }).limit(1)
         if (prev && prev.length > 0) continue

@@ -3,6 +3,7 @@
 // Solo servidor (service role).
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { esDeEvento, gastoSeparado, sinEventos } from './eventos/gasto'
 import { getEffectivePlan } from './plans'
 import { loadPagos } from './pagos-data'
 import { reminderCopy, remindersFor } from './pagos'
@@ -85,17 +86,22 @@ export async function sendWeeklySummaries(admin: Admin, today: string, fmt: Fmt)
       const month = today.slice(0, 7)
       const [{ data: week }, { data: monthTx }, { data: cats }] = await Promise.all([
         // Solo gasto: lo que va a ahorro y los pagos a deudas no cuentan (lib/metricas-mes).
-        admin.from('transactions').select('amount').eq('household_id', hh).eq('type', 'expense').eq('transaction_type', 'gasto').gte('date', weekAgo).lte('date', today),
-        admin.from('transactions').select('amount, category_id, scope').eq('household_id', hh).eq('type', 'expense').eq('transaction_type', 'gasto').gte('date', `${month}-01`).lte('date', today),
+        admin.from('transactions').select('amount, evento_concepto_id').eq('household_id', hh).eq('type', 'expense').eq('transaction_type', 'gasto').gte('date', weekAgo).lte('date', today),
+        admin.from('transactions').select('amount, category_id, scope, evento_concepto_id').eq('household_id', hh).eq('type', 'expense').eq('transaction_type', 'gasto').gte('date', `${month}-01`).lte('date', today),
         admin.from('budget_categories').select('id, name, budgeted_amount').eq('household_id', hh),
       ])
-      const spent = (week ?? []).reduce((s: number, t: { amount: number }) => s + Number(t.amount), 0)
-      if (spent <= 0) continue
+      type Monto = { amount: number; evento_concepto_id: string | null }
+      const suma = (ts: Monto[]) => ts.reduce((s, t) => s + Number(t.amount), 0)
+      const deSemana = (week ?? []) as Monto[]
+      const normal = suma(sinEventos(deSemana))
+      const eventos = suma(deSemana.filter(esDeEvento))
+      if (normal + eventos <= 0) continue
 
       // La categoría más pasada de lo planeado a esta altura del mes.
       const elapsed = Number(today.slice(8, 10)) / daysInMonth(month)
       const byCat = new Map<string, number>()
-      for (const t of (monthTx ?? []) as { amount: number; category_id: string | null; scope?: string }[]) {
+      // Los eventos no cuentan contra el plan de la categoría: tienen su propio presupuesto.
+      for (const t of sinEventos((monthTx ?? []) as (Monto & { category_id: string | null; scope?: string })[])) {
         if (!t.category_id || t.scope === 'personal') continue
         byCat.set(t.category_id, (byCat.get(t.category_id) ?? 0) + Number(t.amount))
       }
@@ -106,7 +112,7 @@ export async function sendWeeklySummaries(admin: Admin, today: string, fmt: Fmt)
         const pct = Math.round(((byCat.get(c.id) ?? 0) / planned - 1) * 100)
         if (pct >= 5 && (!worst || pct > worst.pct)) worst = { name: c.name, pct }
       }
-      const body = `Gastaron ${fmt(spent)}. ${worst ? `${worst.name} va ${worst.pct}% arriba de lo planeado.` : 'Van bien con el plan del mes.'}`
+      const body = `Gastaron ${gastoSeparado(normal, eventos, fmt, 'su')}. ${worst ? `${worst.name} va ${worst.pct}% arriba de lo planeado.` : 'Van bien con el plan del mes.'}`
 
       for (const m of await membersOf(admin, hh)) {
         if (m.access === 'view' && m.user_id !== house.owner_id) continue

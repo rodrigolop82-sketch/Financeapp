@@ -20,8 +20,8 @@ async function snapshotInput(admin: Admin, hid: string, today: string): Promise<
     .eq('week_start', bounds.latest)
     .maybeSingle()
   if (row?.viewed_at) return { weekStart: bounds.latest, total: 0, viewed: true, sparse: false }
-  const { snapshot } = await loadWeeklySnapshot(admin, hid, bounds.latest)
-  return { weekStart: bounds.latest, total: snapshot.totalVariable, viewed: false, sparse: snapshot.isSparse }
+  const { snapshot, vistas } = await loadWeeklySnapshot(admin, hid, bounds.latest)
+  return { weekStart: bounds.latest, total: vistas.normal.totalVariable, eventos: vistas.eventos?.totalVariable ?? 0, viewed: false, sparse: snapshot.isSparse }
 }
 
 export async function resolveFeaturedCard(admin: Admin, householdId: string, userId: string): Promise<FeaturedCard | null> {

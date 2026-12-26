@@ -3,6 +3,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { computeCategoryPace, type PaceMode } from '../resumen/pace'
+import { sinEventos } from '../eventos/gasto'
 import { getRecurringCharges } from '../recurring/data'
 import { buildTip, savingsRows, tipKeyFor, type ContextualTip, type SavingsRow } from './tip'
 
@@ -24,7 +25,7 @@ export async function getCategoryTip(admin: Admin, hid: string, categoryId: stri
 
   const [catsRes, txRes, dismissRes, activeRes, tplRes] = await Promise.all([
     admin.from('budget_categories').select('id, name, bucket, budgeted_amount, pace_mode, expected_day, archived_at').eq('household_id', hid).in('bucket', ['needs', 'wants']),
-    admin.from('transactions').select('amount, category_id').eq('household_id', hid).eq('type', 'expense').eq('transaction_type', 'gasto').gte('date', `${month}-01`).lte('date', today),
+    admin.from('transactions').select('amount, category_id, evento_concepto_id').eq('household_id', hid).eq('type', 'expense').eq('transaction_type', 'gasto').gte('date', `${month}-01`).lte('date', today),
     admin.from('contextual_tip_dismissals').select('tip_key').eq('household_id', hid).eq('period', month),
     admin.from('user_challenges').select('category_id').eq('household_id', hid).eq('status', 'active'),
     admin.from('challenge_templates').select('id, slug').in('slug', ['no_spend_category_14d', 'spend_reduction_30d']).eq('active', true),
@@ -32,7 +33,8 @@ export async function getCategoryTip(admin: Admin, hid: string, categoryId: stri
 
   type Cat = { id: string; name: string; budgeted_amount: number | null; pace_mode: string | null; expected_day: number | null; archived_at: string | null }
   const cats = ((catsRes.data ?? []) as Cat[]).filter((c) => !c.archived_at)
-  const txs = (txRes.data ?? []) as { amount: number; category_id: string | null }[]
+  // El presupuesto de la categoría es del día a día: los eventos tienen el suyo.
+  const txs = sinEventos((txRes.data ?? []) as { amount: number; category_id: string | null; evento_concepto_id: string | null }[])
   const spent = new Map<string, { sum: number; n: number }>()
   for (const t of txs) {
     if (!t.category_id) continue
