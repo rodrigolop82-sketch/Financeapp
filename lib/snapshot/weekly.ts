@@ -5,12 +5,16 @@
 // · Ritmo esperado: presupuesto variable del mes ÷ días del mes, día por día
 //   (si la semana cruza dos meses, cada día usa el ritmo de su mes).
 
+import { esDeEvento, sinEventos } from '../eventos/gasto'
+
 export interface SnapshotTx {
   date: string // YYYY-MM-DD
   amount: number // positivo
   categoryId: string | null
   /** Parte fija del gasto (0 a 1), si ya se resolvió por sus partes del plan. */
   fixedShare?: number
+  /** Rubro del evento al que pertenece; sin él es gasto del día a día. */
+  evento_concepto_id?: string | null
 }
 
 export interface SnapshotCategory {
@@ -208,6 +212,39 @@ export function computeWeeklySnapshot(input: ComputeInput): WeeklySnapshot {
     surplusVsExpected: surplus !== null && surplus > 0 ? surplus : null,
     isSparse: week.length < SPARSE_MIN_TXS,
     txCount: week.length,
+  }
+}
+
+/** La semana como Todo, Normal (sin eventos) y Eventos. */
+export interface SemanaPorVista {
+  todo: WeeklySnapshot
+  normal: WeeklySnapshot
+  /** null si la semana no tuvo gasto de eventos. */
+  eventos: WeeklySnapshot | null
+  porEvento: { id: string; nombre: string; snapshot: WeeklySnapshot }[]
+}
+
+/**
+ * Normal + Eventos = Todo. El ritmo se compara siempre con el gasto normal: el
+ * presupuesto semanal sale del plan habitual, que no incluye eventos. Un gasto
+ * de evento nunca es fijo: no se repite cada mes.
+ */
+export function semanaPorVista(input: ComputeInput, eventos: { id: string; nombre: string; rubros: string[] }[] = []): SemanaPorVista {
+  const txs = input.txs.map((t) => (esDeEvento(t) ? { ...t, fixedShare: 0 } : t))
+  const normal = computeWeeklySnapshot({ ...input, txs: sinEventos(txs) })
+  const deEventos = txs.filter(esDeEvento)
+  const solo = (de: SnapshotTx[]) => computeWeeklySnapshot({ ...input, budgets: {}, txs: de })
+  const todos = solo(deEventos)
+  if (todos.txCount === 0) return { todo: normal, normal, eventos: null, porEvento: [] }
+  const { expectedVariable, verdict, deltaVsExpectedPct, surplusVsExpected } = normal
+  return {
+    todo: { ...computeWeeklySnapshot({ ...input, txs }), expectedVariable, verdict, deltaVsExpectedPct, surplusVsExpected },
+    normal,
+    eventos: todos,
+    porEvento: eventos
+      .map((e) => ({ id: e.id, nombre: e.nombre, snapshot: solo(deEventos.filter((t) => e.rubros.includes(t.evento_concepto_id!))) }))
+      .filter((e) => e.snapshot.txCount > 0)
+      .sort((a, b) => b.snapshot.totalVariable - a.snapshot.totalVariable),
   }
 }
 

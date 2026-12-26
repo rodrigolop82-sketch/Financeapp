@@ -11,6 +11,8 @@ import { CARD } from '@/components/resumen/ctf-ui'
 import { PremiumAction } from '@/components/premium/PremiumTag'
 import { useFormatMoney } from '@/lib/hooks/useFormatMoney'
 import type { SnapshotView } from '@/lib/snapshot/data'
+import { NotaEventos, SelectorVista } from '@/components/eventos/SelectorVista'
+import type { Vista } from '@/lib/eventos/vista'
 import { addDays, insightText, VERDICT_COPY, weekRangeLabel, type Verdict } from '@/lib/snapshot/weekly'
 
 type Resp = (SnapshotView & { features: { aiCommentary: boolean } }) | { empty: true }
@@ -19,6 +21,8 @@ type State = { status: 'loading' } | { status: 'error' } | { status: 'ok'; data:
 const DAY_LETTERS = ['L', 'M', 'M', 'J', 'V', 'S', 'D']
 const DAY_LABELS = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo']
 const VERDICT_DOT: Record<Verdict, string> = { en_linea: '#10B981', en_riesgo: '#F59E0B', sobre_ritmo: '#EF4444' }
+/** Alto de la barra mayor: el resto es para el monto y la letra del día. */
+const MAX_BAR_PCT = 68
 const BACK = { href: '/resumen', label: 'Cómo te fue' }
 
 function SemanaContent() {
@@ -27,6 +31,9 @@ function SemanaContent() {
   const fmt = useFormatMoney()
   const w = params?.get('w') ?? ''
   const [state, setState] = useState<State>({ status: 'loading' })
+
+  const [elegida, setElegida] = useState<Vista>('todo')
+  const [eventoId, setEventoId] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setState({ status: 'loading' })
@@ -45,7 +52,11 @@ function SemanaContent() {
   if (state.status === 'loading') return <PageSkeleton variant="detail" />
 
   const data = state.status === 'ok' && !('empty' in state.data) ? state.data : null
-  const s = data?.snapshot
+  // Todo · Normal · Eventos: solo si la semana tuvo gasto de eventos.
+  const deEventos = data?.vistas.eventos ?? null
+  const vista: Vista = deEventos ? elegida : 'todo'
+  const evento = data?.vistas.porEvento.find((e) => e.id === eventoId) ?? null
+  const s = !data ? undefined : vista === 'normal' ? data.vistas.normal : vista === 'eventos' ? evento?.snapshot ?? deEventos! : data.snapshot
   const go = (week: string) => router.replace(`/resumen/semana?w=${week}`)
 
   const header = (
@@ -87,13 +98,23 @@ function SemanaContent() {
 
   const maxDay = Math.max(...s.byDay.map((d) => d.amount), 0)
   const topIdx = maxDay > 0 ? s.byDay.findIndex((d) => d.amount === maxDay) : -1
-  const deterministic = insightText(s, fmt)
-  const showVerdict = s.verdict && !s.isSparse
+  const nota = insightText(s, fmt)
+  const deterministic = vista === 'eventos' ? nota?.replace('tu gasto semanal', 'lo que gastaste en eventos') ?? null : nota
+  const conEventos = vista === 'todo' && !!deEventos
+  // El ritmo es el del día a día: necesita suficientes gastos normales.
+  const showVerdict = s.verdict && !data.vistas.normal.isSparse
+  const comentario = vista === 'eventos' ? null : data.aiCommentary
 
   return (
     <AppShell title="Tu semana" currentPath="/resumen/semana" hideMobileBar>
       <div className="mx-auto flex max-w-2xl flex-col lg:mx-0">
         {header}
+
+        {deEventos && (
+          <div className="mt-3.5">
+            <SelectorVista vista={vista} onVista={(v) => { setElegida(v); setEventoId(null) }} eventos={data.vistas.porEvento} eventoId={evento?.id ?? null} onEvento={setEventoId} />
+          </div>
+        )}
 
         <section className={`mt-3.5 flex flex-col gap-1.5 p-5 ${HERO}`} style={HERO_STYLE}>
           {showVerdict && s.verdict && (
@@ -104,16 +125,16 @@ function SemanaContent() {
           )}
           <span className="flex items-baseline gap-2">
             <span className="font-outfit text-[40px] font-extrabold leading-none">{fmt(s.totalVariable)}</span>
-            <span className={`text-sm ${HERO_MUTED}`}>gastados</span>
+            <span className={`text-sm ${HERO_MUTED}`}>{vista === 'todo' ? 'gastados' : vista === 'normal' ? 'gastados sin eventos' : 'gastados en eventos'}</span>
           </span>
           {showVerdict && s.expectedVariable !== null && s.deltaVsExpectedPct !== null && (
             <span className={`text-sm leading-[1.45] ${HERO_MUTED}`}>
-              Esperabas llegar a {fmt(s.expectedVariable)}: vas {Math.abs(s.deltaVsExpectedPct)}% {s.deltaVsExpectedPct <= 0 ? 'por debajo' : 'por encima'} del ritmo.
+              {conEventos ? 'Sin contar eventos, esperabas' : 'Esperabas'} llegar a {fmt(s.expectedVariable)}: vas {Math.abs(s.deltaVsExpectedPct)}% {s.deltaVsExpectedPct <= 0 ? 'por debajo' : 'por encima'} del ritmo.
             </span>
           )}
-          {s.expectedVariable === null && data.avgPrevWeeks !== null && (
+          {vista !== 'eventos' && s.expectedVariable === null && data.avgPrevWeeks !== null && (
             <span className={`text-sm leading-[1.45] ${HERO_MUTED}`}>
-              Tu promedio de las semanas anteriores es {fmt(data.avgPrevWeeks)}.
+              Tu promedio de las semanas anteriores{deEventos ? ', sin eventos,' : ''} es {fmt(data.avgPrevWeeks)}.
             </span>
           )}
           {s.fixedPaid > 0 && (
@@ -121,7 +142,9 @@ function SemanaContent() {
           )}
         </section>
 
-        {s.isSparse && (
+        {conEventos && <NotaEventos eventos={deEventos!.totalVariable} normal={data.vistas.normal.totalVariable} fmt={fmt} className="mx-1 mt-3" />}
+
+        {vista !== 'eventos' && s.isSparse && (
           <p className={`mx-1 mt-3 text-[13.5px] leading-[1.45] ${TEXT_MUTED}`}>
             Registraste pocos gastos esta semana. Con más registros, tu resumen será más útil.
           </p>
@@ -131,7 +154,7 @@ function SemanaContent() {
         <div className={`p-4 ${CARD}`}>
           <div className="flex h-36 items-end gap-2" role="list" aria-label="Gasto por día">
             {s.byDay.map((d, i) => {
-              const h = maxDay > 0 ? Math.max(4, Math.round((d.amount / maxDay) * 100)) : 4
+              const h = maxDay > 0 ? Math.max(4, Math.round((d.amount / maxDay) * MAX_BAR_PCT)) : 4
               const top = i === topIdx
               return (
                 <div key={d.date} role="listitem" aria-label={`${DAY_LABELS[i]}: ${fmt(d.amount)}`} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1">
@@ -151,7 +174,7 @@ function SemanaContent() {
               {s.topCategories.map((c) => (
                 <div key={c.categoryId || c.name} className={`flex min-h-[52px] items-center gap-2 py-3 ${ROW_DIVIDER}`}>
                   <span className={`min-w-0 flex-1 truncate text-[15px] font-semibold ${TEXT_STRONG}`}>{c.name}</span>
-                  {c.deltaVsPrevWeek !== null && (c.deltaVsPrevWeek > 0
+                  {vista !== 'eventos' && c.deltaVsPrevWeek !== null && (c.deltaVsPrevWeek > 0
                     ? <span className={BADGE_WARN}>+{fmt(c.deltaVsPrevWeek)}</span>
                     : <span className={BADGE_OK}>En línea</span>)}
                   <span className={`font-outfit text-[15px] font-extrabold ${TEXT_STRONG}`}>{fmt(c.amount)}</span>
@@ -164,9 +187,10 @@ function SemanaContent() {
         <GroupTitle>Lo que Zafi notó</GroupTitle>
         <div className={`flex flex-col gap-3 p-4 ${CARD}`}>
           <p className={`text-[15px] leading-[1.5] ${TEXT_STRONG}`}>
-            {data.aiCommentary ?? deterministic ?? 'Tu gasto estuvo repartido durante la semana, sin un día ni una categoría que destaque.'}
+            {comentario && conEventos && 'En tu día a día: '}
+            {comentario ?? deterministic ?? 'Tu gasto estuvo repartido durante la semana, sin un día ni una categoría que destaque.'}
           </p>
-          {s.surplusVsExpected !== null && s.surplusVsExpected >= 1 && (
+          {s.surplusVsExpected !== null && s.surplusVsExpected >= 1 && vista !== 'eventos' && (
             data.suggestedSaving ? (
               <Link
                 href={`/metas/${data.suggestedSaving.goalId}?aportar=${data.suggestedSaving.amount}`}

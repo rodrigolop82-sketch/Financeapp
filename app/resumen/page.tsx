@@ -23,7 +23,7 @@ import { MonthPill } from '@/components/resumen/MonthPill';
 import { Highlights, Veredicto } from '@/components/resumen/Veredicto';
 import { Oportunidades } from '@/components/resumen/Oportunidades';
 import { Proyeccion } from '@/components/resumen/Proyeccion';
-import { BucketsChart, FixedVarChart } from '@/components/resumen/Graficas';
+import { Tendencias } from '@/components/resumen/Tendencias';
 import { CapSheet } from '@/components/resumen/CapSheet';
 import { CARD } from '@/components/resumen/ctf-ui';
 import { CierreCard } from '@/components/resumen/CierreCard';
@@ -33,6 +33,7 @@ import { enQueSeFue } from '@/lib/en-que-se-fue';
 import { DetalleDesplegable, DetalleLink, VerDetalle } from '@/components/resumen/VerDetalle';
 import { EventosDelMesLista, GastoDeVista, SelectorVista } from '@/components/eventos/SelectorVista';
 import { eventosDelMes } from '@/lib/eventos/mes';
+import { tendencia } from '@/lib/eventos/tendencia';
 import { presupuestoDeVista, totalesDeVista, type Vista } from '@/lib/eventos/vista';
 import { dailySpend } from '@/lib/resumen/daily-spend';
 import { localToday } from '@/lib/dates';
@@ -80,6 +81,9 @@ function ComoTeFue() {
   const deEventos = useMemo(() => (data
     ? eventosDelMes({ txs: data.txs, mes: month, mesActual: current, categories: data.categories, intereses: data.intereses, eventos: data.eventos, fotos: data.fotosEventos })
     : null), [data, month, current]);
+  const meses = useMemo(() => (data && a
+    ? tendencia({ meses: a.series.map((t) => t.month), txs: data.txs, categories: data.categories, subs: data.subs, intereses: data.intereses, eventos: data.eventos })
+    : null), [data, a]);
   const vista: Vista = deEventos?.mostrar ? vistaElegida : 'todo';
   const evento = deEventos?.eventos.find((e) => e.id === eventoElegido) ?? null;
   const normales = useMemo(() => (data
@@ -111,7 +115,7 @@ function ComoTeFue() {
   const dismissUndo = useCallback(() => setUndo(null), []);
   const clearMessage = useCallback(() => setMessage(null), []);
 
-  if (!data || !a || !normales || !deEventos) return <PageSkeleton variant="detail" />;
+  if (!data || !a || !normales || !deEventos || !meses) return <PageSkeleton variant="detail" />;
 
   const title = monthTitle(month, current);
   const pill = (
@@ -298,8 +302,7 @@ function ComoTeFue() {
                 title={`Comparado con ${longMonth(addMonths(month, -1))}`}
                 value={vsMesAnteriorTexto(cur, a.series.find((t) => t.month === addMonths(month, -1)), fmt)}
               >
-                <BucketsChart series={a.series} fmt={fmt} />
-                <FixedVarChart series={a.series} fixedNames={topNames('fijo')} variableNames={topNames('variable')} fmt={fmt} />
+                <Tendencias series={a.series} datos={meses} fixedNames={topNames('fijo')} variableNames={topNames('variable')} fmt={fmt} />
               </DetalleDesplegable>
               {(a.recs.over.length > 0 || a.recs.ok.length > 0 || a.planAlert.length > 0) && (
                 <DetalleDesplegable

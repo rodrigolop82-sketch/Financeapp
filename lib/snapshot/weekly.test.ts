@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  averagePreviousWeeks, computeWeeklySnapshot, insightText, isMonday, lastCompleteWeekStart, mondayOf, weekRangeLabel,
+  averagePreviousWeeks, computeWeeklySnapshot, insightText, isMonday, lastCompleteWeekStart, mondayOf, semanaPorVista, weekRangeLabel,
   type SnapshotCategory, type SnapshotTx,
 } from './weekly'
 
@@ -114,5 +114,29 @@ describe('averagePreviousWeeks', () => {
     const txs = [tx('2026-09-28', 100), tx('2026-09-21', 300), tx('2026-09-22', 3000, 'viv'), tx('2026-10-05', 999)]
     expect(averagePreviousWeeks(txs, cats, W)).toBe(200)
     expect(averagePreviousWeeks([], cats, W)).toBeNull()
+  })
+})
+
+describe('semanaPorVista', () => {
+  const deEvento = (date: string, amount: number, rubro: string, cat = 'ali'): SnapshotTx => ({ ...tx(date, amount, cat), evento_concepto_id: rubro, fixedShare: cat === 'viv' ? 1 : 0 })
+  const normales = [tx('2026-10-05', 100.1), tx('2026-10-06', 200), tx('2026-10-07', 50.25, 'res'), tx('2026-10-08', 3000, 'viv')]
+  const eventos = [{ id: 'viaje', nombre: 'Viaje', rubros: ['r1'] }, { id: 'boda', nombre: 'Boda', rubros: ['r2'] }]
+  const base = { weekStart: W, categories: cats, budgets: octBudget }
+
+  it('Normal + Eventos = Todo, por día y en total; el ritmo usa solo lo normal', () => {
+    const v = semanaPorVista({ ...base, txs: [...normales, deEvento('2026-10-06', 900.4, 'r1'), deEvento('2026-10-09', 2000, 'r2', 'viv'), deEvento('2026-09-30', 777, 'r1')] }, eventos)
+    expect(v.eventos!.totalVariable).toBe(2900.4) // un gasto de evento nunca es fijo
+    expect(v.todo.totalVariable).toBeCloseTo(v.normal.totalVariable + v.eventos!.totalVariable, 2)
+    v.todo.byDay.forEach((d, i) => expect(d.amount).toBeCloseTo(v.normal.byDay[i].amount + v.eventos!.byDay[i].amount, 2))
+    expect(v.todo.fixedPaid).toBe(3000)
+    expect(v.todo).toMatchObject({ verdict: 'en_linea', expectedVariable: 700, surplusVsExpected: v.normal.surplusVsExpected })
+    expect(v.eventos).toMatchObject({ verdict: null, expectedVariable: null, surplusVsExpected: null })
+    expect(v.porEvento.map((e) => [e.id, e.snapshot.totalVariable])).toEqual([['boda', 2000], ['viaje', 900.4]])
+  })
+  it('sin eventos en la semana es la misma de siempre', () => {
+    const txs = [...normales, deEvento('2026-09-30', 777, 'r1')]
+    const v = semanaPorVista({ ...base, txs }, eventos)
+    expect(v).toMatchObject({ eventos: null, porEvento: [] })
+    expect(v.todo).toEqual(computeWeeklySnapshot({ ...base, txs: normales }))
   })
 })
