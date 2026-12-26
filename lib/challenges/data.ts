@@ -2,6 +2,7 @@
 // calcula al leer; al terminar un reto se guarda su resultado (historial).
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { esDeEvento } from '../eventos/gasto'
 import { baselineDaily, computeProgress, endsAt, type ChallengeProgress, type ChallengeType, type ProgressTx } from './progress'
 import { challengeTitle, type TemplateRow } from './rules'
 
@@ -55,13 +56,17 @@ type FullTemplate = TemplateRow & { description: string; health_component: strin
 
 const PAGE = 1000
 
-/** Movimientos (todos los tipos) desde `from`, para progreso y registro. */
+/**
+ * Movimientos (todos los tipos) desde `from`, para progreso y registro. Un gasto
+ * de evento cuenta como registro del día, pero no como gasto de su categoría: no
+ * rompe un reto ni sube la línea base.
+ */
 export async function loadProgressTxs(admin: Admin, hid: string, from: string, to: string): Promise<ProgressTx[]> {
   const out: ProgressTx[] = []
   for (let offset = 0; ; offset += PAGE) {
     const { data, error } = await admin
       .from('transactions')
-      .select('id, date, amount, category_id, type, transaction_type')
+      .select('id, date, amount, category_id, type, transaction_type, evento_concepto_id')
       .eq('household_id', hid)
       .gte('date', from)
       .lte('date', to)
@@ -69,8 +74,8 @@ export async function loadProgressTxs(admin: Admin, hid: string, from: string, t
       .order('id', { ascending: true })
       .range(offset, offset + PAGE - 1)
     if (error) throw new Error('No se pudieron leer los movimientos')
-    for (const t of (data ?? []) as { date: string; amount: number; category_id: string | null; type: string; transaction_type: string | null }[]) {
-      out.push({ date: t.date, amount: Number(t.amount), categoryId: t.category_id, isExpense: t.type === 'expense' && (t.transaction_type ?? 'gasto') === 'gasto' })
+    for (const t of (data ?? []) as { date: string; amount: number; category_id: string | null; type: string; transaction_type: string | null; evento_concepto_id: string | null }[]) {
+      out.push({ date: t.date, amount: Number(t.amount), categoryId: t.category_id, isExpense: t.type === 'expense' && (t.transaction_type ?? 'gasto') === 'gasto' && !esDeEvento(t) })
     }
     if (!data || data.length < PAGE) return out
   }

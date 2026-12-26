@@ -8,6 +8,7 @@ import Link from 'next/link'
 import { TEXT_MUTED, TEXT_STRONG } from '@/components/movimientos/ui'
 import { CARD } from '@/components/resumen/ctf-ui'
 import { HERO, HERO_MUTED, HERO_STYLE } from '@/components/layout/Pantalla'
+import { gastoSeparado } from '@/lib/eventos/gasto'
 import type { FeaturedCard as Card } from '@/lib/home/featured-card'
 
 export function FeaturedCard({ fmt, reloadKey }: { fmt: (n: number) => string; reloadKey?: number }) {
@@ -29,7 +30,7 @@ export function FeaturedCard({ fmt, reloadKey }: { fmt: (n: number) => string; r
         <span aria-hidden className="text-2xl">🗓️</span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="text-[15px] font-bold">Tu semana está lista</span>
-          <span className={`text-[13.5px] ${HERO_MUTED}`}>Gastaste {fmt(card.total)} · tócala para verla</span>
+          <span className={`text-[13.5px] ${HERO_MUTED}`}>Gastaste {gastoSeparado(card.total, card.eventos ?? 0, fmt)} · tócala para verla</span>
         </span>
         <span aria-hidden className="font-bold text-electric-pale">›</span>
       </Link>

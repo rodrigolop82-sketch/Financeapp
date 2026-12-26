@@ -5,7 +5,8 @@
 // Puro, para vitest. resolveFeaturedCard (featured-card-server.ts) junta los datos.
 
 export type FeaturedCard =
-  | { kind: 'snapshot'; weekStart: string; total: number }
+  /** `total` es el gasto del día a día; lo de eventos va aparte. */
+  | { kind: 'snapshot'; weekStart: string; total: number; eventos?: number }
   | { kind: 'challenge'; id: string; title: string; dayIndex: number; durationDays: number; streak: number }
   | { kind: 'networth'; netWorth: number; delta: number | null; assets?: number; liabilities?: number }
   | { kind: 'networth_invite' }
@@ -13,7 +14,7 @@ export type FeaturedCard =
 export interface FeaturedInputs {
   /** Día de la semana en la zona del hogar (0 = domingo, 1 = lunes…). */
   weekday: number
-  snapshot?: { weekStart: string; total: number; viewed: boolean; sparse: boolean } | null
+  snapshot?: { weekStart: string; total: number; eventos?: number; viewed: boolean; sparse: boolean } | null
   challenge?: { id: string; title: string; dayIndex: number; durationDays: number; streak: number } | null
   networth?: { hasSources: boolean; netWorth: number; delta: number | null; assets?: number; liabilities?: number } | null
 }
@@ -21,7 +22,7 @@ export interface FeaturedInputs {
 export function pickFeaturedCard(i: FeaturedInputs): FeaturedCard | null {
   const s = i.snapshot
   if (s && (i.weekday === 1 || i.weekday === 2) && !s.viewed && !s.sparse) {
-    return { kind: 'snapshot', weekStart: s.weekStart, total: s.total }
+    return { kind: 'snapshot', weekStart: s.weekStart, total: s.total, ...(s.eventos ? { eventos: s.eventos } : {}) }
   }
   if (i.challenge) return { kind: 'challenge', ...i.challenge }
   if (i.networth) {
