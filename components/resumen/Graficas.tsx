@@ -1,10 +1,12 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import {
   bucketShares, bucketsInsight, fixedVarInsight, fixedVarShares, longMonth, monthLeftover, monthSaved, shortMonth,
   type MonthTotals,
 } from '@/lib/como-te-fue';
+import { eventosInsight, repartoNormal } from '@/lib/eventos/tendencia';
 import { DIVIDER, TEXT_FAINT, TEXT_MUTED, TEXT_STRONG } from '@/components/movimientos/ui';
 import { AMBER_TEXT, CARD_LG, GREEN_TEXT, GROUP_LABEL, NAVY_BG, SECTION_TITLE } from './ctf-ui';
 
@@ -16,6 +18,8 @@ interface Segment {
   pct: number;
   className: string;
   label: string;
+  /** Una sola serie: sin %. */
+  sinPct?: boolean;
 }
 
 function Column({ month, segments, current, height = 100, top, onPick }: {
@@ -38,9 +42,9 @@ function Column({ month, segments, current, height = 100, top, onPick }: {
               key={s.key}
               className={`flex items-center justify-center text-[10.5px] font-bold ${s.className}`}
               style={{ flexGrow: s.pct, flexBasis: 0 }}
-              title={`${s.label} ${s.pct}%`}
+              title={s.sinPct ? s.label : `${s.label} ${s.pct}%`}
             >
-              {s.pct >= MIN_LABEL_PCT ? `${s.pct}%` : ''}
+              {!s.sinPct && s.pct >= MIN_LABEL_PCT ? `${s.pct}%` : ''}
             </div>
           ))}
         </div>
@@ -76,11 +80,19 @@ function DetailRow({ label, value, valueClass = TEXT_STRONG }: { label: string; 
  * "¿A dónde se va tu dinero?": barras 100 % de 6 meses con 50/30/20 y, al
  * tocar una barra, el detalle del ahorro de ese mes (plegado).
  */
-export function BucketsChart({ series, fmt }: { series: MonthTotals[]; fmt: (n: number) => string }) {
+export function BucketsChart({ series, eventosPorMes, fmt }: {
+  series: MonthTotals[];
+  /** Vista Normal: lo de eventos de cada mes, que no está en `series`. */
+  eventosPorMes?: number[];
+  fmt: (n: number) => string;
+}) {
+  const reparto = (i: number) => (eventosPorMes ? repartoNormal(series[i], eventosPorMes[i] ?? 0) : bucketShares(series[i]));
   const [selIdx, setSelIdx] = useState(series.length - 1);
   const [open, setOpen] = useState(false);
-  const sel = series[Math.min(selIdx, series.length - 1)];
-  const now = bucketShares(sel);
+  const idx = Math.min(selIdx, series.length - 1);
+  const sel = series[idx];
+  const now = reparto(idx);
+  const enEventos = eventosPorMes?.[idx] ?? 0;
   const saved = monthSaved(sel);
   const leftover = monthLeftover(sel);
   const selName = longMonth(sel.month);
@@ -89,8 +101,8 @@ export function BucketsChart({ series, fmt }: { series: MonthTotals[]; fmt: (n: 
     { key: 'wants', label: 'Gustos', className: 'bg-electric-pale', value: now?.wants ?? 0, ideal: 30, bad: () => false },
     { key: 'savings', label: 'Ahorro', className: 'bg-success-dark', value: now?.savings ?? 0, ideal: 20, bad: (v: number) => v < 20 },
   ];
-  const described = series.map((t) => {
-    const s = bucketShares(t);
+  const described = series.map((t, i) => {
+    const s = reparto(i);
     return s ? `${shortMonth(t.month)}: lo básico ${s.needs}%, gustos ${s.wants}%, ahorro ${s.savings}%` : `${shortMonth(t.month)}: sin datos`;
   }).join('; ');
   const apartLabel = sel.savingsNames.length ? `Apartaste · ${sel.savingsNames.join(', ')}` : 'Apartaste';
@@ -103,14 +115,14 @@ export function BucketsChart({ series, fmt }: { series: MonthTotals[]; fmt: (n: 
       </div>
       <div className="flex h-[150px] gap-2.5" role="group" aria-label={described}>
         {series.map((t, i) => {
-          const s = bucketShares(t);
+          const s = reparto(i);
           return (
             <Column
               key={t.month}
               month={t.month}
               current={t.month === sel.month}
               onPick={() => setSelIdx(i)}
-              height={s ? 100 : 0}
+              height={s ? s.needs + s.wants + s.savings : 0}
               segments={s ? [
                 { key: 'savings', pct: s.savings, className: SAVE, label: 'Ahorro' },
                 { key: 'wants', pct: s.wants, className: WANTS, label: 'Gustos' },
@@ -130,6 +142,10 @@ export function BucketsChart({ series, fmt }: { series: MonthTotals[]; fmt: (n: 
         ))}
       </div>
 
+      {!!eventosPorMes?.some((x) => x > 0) && (
+        <p className={`text-[13px] leading-[1.4] ${TEXT_MUTED}`}>Lo que le falta a una barra para llegar arriba se fue en eventos.</p>
+      )}
+
       <div className={`border-t ${DIVIDER}`} />
       <button
         type="button"
@@ -147,6 +163,7 @@ export function BucketsChart({ series, fmt }: { series: MonthTotals[]; fmt: (n: 
         <div className="flex flex-col gap-2">
           <DetailRow label="Ingresos recibidos" value={sel.hasIncome ? fmt(sel.income) : 'Falta registrar'} valueClass={sel.hasIncome ? undefined : AMBER_TEXT} />
           <DetailRow label="Gastaste (lo básico + gustos)" value={`− ${fmt(sel.spent)}`} />
+          {enEventos > 0 && <DetailRow label="Gastaste en eventos" value={`− ${fmt(enEventos)}`} />}
           <div className={`flex items-baseline justify-between border-t pt-1.5 ${DIVIDER}`}>
             <span className={`text-[15px] font-bold ${TEXT_STRONG}`}>Ahorro del mes</span>
             <span className={`font-outfit text-[19px] font-extrabold ${saved !== null && saved < 0 ? 'text-danger' : GREEN_TEXT}`}>{saved === null ? '—' : fmt(saved)}</span>
@@ -230,6 +247,47 @@ export function FixedVarChart({ series, fixedNames, variableNames, fmt }: {
           </span>
           <span className={`text-xs ${TEXT_MUTED}`}>del total{list(fixedNames)}</span>
         </div>
+      </div>
+    </section>
+  );
+}
+
+/** Vista Eventos: cuánto se gastó en eventos cada mes y en cuáles. */
+export function EventosChart({ meses, porMes, eventos, fmt }: {
+  meses: string[];
+  porMes: number[];
+  eventos: { id: string; nombre: string; gastado: number }[];
+  fmt: (n: number, o?: { compact?: boolean }) => string;
+}) {
+  const max = Math.max(1, ...porMes);
+  return (
+    <section aria-label="Gasto en eventos por mes" className={`mt-3 flex flex-col gap-3 px-4 py-[18px] ${CARD_LG}`}>
+      <div className="flex flex-col gap-0.5">
+        <h2 className={SECTION_TITLE}>Gasto en eventos por mes</h2>
+        <p className={`text-sm leading-[1.4] [text-wrap:pretty] ${TEXT_MUTED}`}>{eventosInsight(meses, porMes, fmt)}</p>
+      </div>
+      <div className="flex h-[150px] gap-2.5" role="img" aria-label={meses.map((m, i) => `${shortMonth(m)}: ${fmt(porMes[i])}`).join('; ')}>
+        {meses.map((m, i) => (
+          <Column
+            key={m}
+            month={m}
+            current={false}
+            height={(porMes[i] / max) * 82}
+            top={porMes[i] > 0 ? fmt(porMes[i], { compact: true }).replace(' ', '') : undefined}
+            segments={porMes[i] > 0 ? [{ key: 'eventos', pct: 100, sinPct: true, className: 'bg-electric text-white', label: 'Eventos' }] : []}
+          />
+        ))}
+      </div>
+      <div className="flex flex-col">
+        {eventos.map((e) => (
+          <Link key={e.id} href={`/eventos/${e.id}`} className={`flex min-h-[48px] items-center justify-between gap-3 border-t ${DIVIDER}`}>
+            <span className={`min-w-0 truncate text-[15px] font-semibold ${TEXT_STRONG}`}>{e.nombre}</span>
+            <span className="flex flex-none items-center gap-2">
+              <span className={`font-outfit text-[15px] font-bold ${TEXT_STRONG}`}>{fmt(e.gastado)}</span>
+              <span aria-hidden className={`font-bold ${TEXT_FAINT}`}>›</span>
+            </span>
+          </Link>
+        ))}
       </div>
     </section>
   );

@@ -7,11 +7,12 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { fixedResolver, type CtfCategory } from '../como-te-fue'
 import { localMonth } from '../dates'
 import type { PlanSubItem } from '../plan-del-mes'
+import { esDeEvento, sinEventos } from '../eventos/gasto'
 import { generateSnapshotCommentary } from './ai'
 import { snapshotDataKey } from './prompt'
 import {
-  addDays, averagePreviousWeeks, computeWeeklySnapshot, lastCompleteWeekStart, mondayOf,
-  type SnapshotCategory, type SnapshotTx, type WeeklySnapshot,
+  addDays, averagePreviousWeeks, lastCompleteWeekStart, mondayOf, semanaPorVista,
+  type SemanaPorVista, type SnapshotCategory, type SnapshotTx, type WeeklySnapshot,
 } from './weekly'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -24,8 +25,10 @@ export interface SuggestedSaving {
 }
 
 export interface SnapshotView {
+  /** La semana sin eventos y solo con eventos (`snapshot` es Todo). */
+  vistas: Pick<SemanaPorVista, 'normal' | 'eventos' | 'porEvento'>
   snapshot: WeeklySnapshot
-  /** Promedio de las 4 semanas completas anteriores (cuando no hay presupuesto). */
+  /** Promedio de las 4 semanas completas anteriores, sin eventos (cuando no hay presupuesto). */
   avgPrevWeeks: number | null
   /** Primera y última semana navegables. */
   firstWeek: string
@@ -45,7 +48,7 @@ async function loadExpenses(admin: Admin, hid: string, from: string, to: string)
   for (let offset = 0; ; offset += PAGE) {
     const { data, error } = await admin
       .from('transactions')
-      .select('id, date, amount, category_id, budget_sub_item_id')
+      .select('id, date, amount, category_id, budget_sub_item_id, evento_concepto_id')
       .eq('household_id', hid)
       .eq('type', 'expense')
       .eq('transaction_type', 'gasto')
@@ -55,11 +58,25 @@ async function loadExpenses(admin: Admin, hid: string, from: string, to: string)
       .order('id', { ascending: true })
       .range(offset, offset + PAGE - 1)
     if (error) throw new Error('No se pudieron leer los movimientos')
-    for (const t of (data ?? []) as { date: string; amount: number; category_id: string | null; budget_sub_item_id: string | null }[]) {
-      rows.push({ date: t.date, amount: Number(t.amount), categoryId: t.category_id, subItemId: t.budget_sub_item_id })
+    for (const t of (data ?? []) as { date: string; amount: number; category_id: string | null; budget_sub_item_id: string | null; evento_concepto_id: string | null }[]) {
+      rows.push({ date: t.date, amount: Number(t.amount), categoryId: t.category_id, subItemId: t.budget_sub_item_id, evento_concepto_id: t.evento_concepto_id })
     }
     if (!data || data.length < PAGE) return rows
   }
+}
+
+/** Los eventos de esos rubros, para nombrarlos ([] si falla: se ven juntos). */
+async function eventosDeRubros(admin: Admin, hid: string, ids: string[]): Promise<{ id: string; nombre: string; rubros: string[] }[]> {
+  if (ids.length === 0) return []
+  const { data } = await admin.from('evento_conceptos').select('id, eventos!inner(id, nombre, household_id)')
+    .in('id', ids).eq('eventos.household_id', hid)
+  const out = new Map<string, { id: string; nombre: string; rubros: string[] }>()
+  for (const r of (data ?? []) as unknown as { id: string; eventos: { id: string; nombre: string } }[]) {
+    const e = out.get(r.eventos.id) ?? { id: r.eventos.id, nombre: r.eventos.nombre, rubros: [] }
+    e.rubros.push(r.id)
+    out.set(e.id, e)
+  }
+  return Array.from(out.values())
 }
 
 /** Primera semana completa con movimientos (null si aún no hay ninguna). */
@@ -88,7 +105,7 @@ export async function loadWeeklySnapshot(
   admin: Admin,
   hid: string,
   weekStart: string,
-): Promise<{ snapshot: WeeklySnapshot; avgPrevWeeks: number | null }> {
+): Promise<{ snapshot: WeeklySnapshot; vistas: SnapshotView['vistas']; avgPrevWeeks: number | null }> {
   const from = addDays(weekStart, -28)
   const to = addDays(weekStart, 6)
   const months = Array.from(new Set([weekStart.slice(0, 7), to.slice(0, 7)]))
@@ -131,12 +148,13 @@ export async function loadWeeklySnapshot(
   const relevant: SnapshotTx[] = txs
     .filter((t) => !(t.categoryId && savingIds.has(t.categoryId)))
     .map((t) => ({
-      date: t.date, amount: t.amount, categoryId: t.categoryId,
+      date: t.date, amount: t.amount, categoryId: t.categoryId, evento_concepto_id: t.evento_concepto_id,
       fixedShare: resolver.share({ category_id: t.categoryId, budget_sub_item_id: t.subItemId, amount: t.amount }),
     }))
 
-  const snapshot = computeWeeklySnapshot({ weekStart, txs: relevant, categories, budgets })
-  return { snapshot, avgPrevWeeks: averagePreviousWeeks(relevant, categories, weekStart) }
+  const rubros = Array.from(new Set(relevant.filter((t) => esDeEvento(t) && t.date >= weekStart).map((t) => t.evento_concepto_id!)))
+  const { todo, ...vistas } = semanaPorVista({ weekStart, txs: relevant, categories, budgets }, await eventosDeRubros(admin, hid, rubros))
+  return { snapshot: todo, vistas, avgPrevWeeks: averagePreviousWeeks(sinEventos(relevant), categories, weekStart) }
 }
 
 export function dataHash(s: WeeklySnapshot): string {
@@ -173,17 +191,18 @@ export async function getWeeklySnapshot(
   opts: { householdId: string; userId: string; weekStart: string; bounds: { first: string; latest: string }; premium: boolean },
 ): Promise<SnapshotView> {
   const { householdId: hid } = opts
-  const { snapshot, avgPrevWeeks } = await loadWeeklySnapshot(admin, hid, opts.weekStart)
+  const { snapshot, vistas, avgPrevWeeks } = await loadWeeklySnapshot(admin, hid, opts.weekStart)
   let aiCommentary: string | null = null
   let suggestedSaving: SuggestedSaving | null = null
   if (opts.premium) {
-    aiCommentary = await cachedCommentary(admin, hid, snapshot).catch(() => null)
+    // El comentario habla del día a día, igual que el ritmo; sin eventos es la semana completa.
+    aiCommentary = await cachedCommentary(admin, hid, vistas.normal).catch(() => null)
     if (snapshot.surplusVsExpected && snapshot.surplusVsExpected > 0) {
       const goal = await mainGoal(admin, hid, opts.userId).catch(() => null)
       if (goal) suggestedSaving = { goalId: goal.id, goalName: goal.name, amount: Math.floor(snapshot.surplusVsExpected) }
     }
   }
-  return { snapshot, avgPrevWeeks, firstWeek: opts.bounds.first, latestWeek: opts.bounds.latest, aiCommentary, suggestedSaving }
+  return { snapshot, vistas, avgPrevWeeks, firstWeek: opts.bounds.first, latestWeek: opts.bounds.latest, aiCommentary, suggestedSaving }
 }
 
 /** Marca la semana más reciente como vista (para la tarjeta de Inicio). */
